@@ -683,9 +683,9 @@ impl Suite {
                             self.page_len += 1;
                             k += 1;
                         }
-                        self.msg("页面已加载（UEFI HTTP/TLS）", true);
+                        self.msg("页面已加载（BearSSL TLS）", true);
                     }
-                    Err(_) => self.msg("HTTPS 失败：固件未提供 HTTP/TLS", false),
+                    Err(_) => self.msg("HTTPS 失败：检查 DNS/TCP/证书链", false),
                 }
             } else {
                 self.msg("请输入 http:// 或 https:// 地址", false);

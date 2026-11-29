@@ -110,7 +110,7 @@ impl Terminal {
                 self.print("dhcp        重新执行 DHCP 动态地址分配");
                 self.print("resolve <域名>  DNS A 记录解析");
                 self.print("ping <IP>   ARP/ICMP 连通性测试");
-                self.print("http <URL>  自研 TCP HTTP / UEFI TLS HTTPS");
+                self.print("http <URL>  自研 TCP HTTP / BearSSL TLS HTTPS");
                 self.print("netspeed    在线下载测速（HTTPS）");
                 self.print("kernel      C/C++ 内核与 C++ 驱动总线状态");
                 self.print("kheap       内核堆统计（C 内存管理器）");
@@ -470,7 +470,7 @@ impl Terminal {
                     };
                     match got {
                         Some(n) => {
-                            self.print(if u.starts_with("https://") { "HTTPS 响应正文（UEFI TLS）：" } else { "HTTP 响应正文（自研 TCP）：" });
+                            self.print(if u.starts_with("https://") { "HTTPS 响应正文（BearSSL TLS 1.2）：" } else { "HTTP 响应正文（自研 TCP）：" });
                             let mut off = 0;
                             let mut rows = 0;
                             while off < n && rows < 12 {
@@ -490,7 +490,7 @@ impl Terminal {
                             if u.starts_with("https://") {
                                 let mut eb = [0u8; 64];
                                 let mut el = 0usize;
-                                for c in "HTTPS 失败，UEFI HTTP 错误码 ".bytes() { eb[el] = c; el += 1; }
+                                for c in "HTTPS 失败，TCP/TLS 错误码 ".bytes() { eb[el] = c; el += 1; }
                                 el += hw::num2(&mut eb[el..], tls_err, 1);
                                 self.print(core::str::from_utf8_unchecked(&eb[..el]));
                             } else {

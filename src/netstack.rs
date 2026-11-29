@@ -2,7 +2,7 @@
 
 //! HYWOS IPv4 网络栈（1.2.9）：ARP / DHCP / DNS / TCP / HTTP。
 //!
-//! 传输层实现 TCP 客户端与明文 HTTP；HTTPS 由 UEFI HTTP/TLS 通道完成。
+//! 传输层实现 TCP 客户端与明文 HTTP；HTTPS 由 BearSSL TLS 1.2 通道完成。
 
 use crate::efi::{bs_stall, serial_print};
 use crate::net;
@@ -1057,7 +1057,7 @@ pub unsafe extern "efiapi" fn hyw_tcp_read(buf: *mut u8, len: u32) -> i32 {
     }
     let got = {
         let dst = &mut *core::ptr::addr_of_mut!(TLS_RX);
-        tcp_recv(dst, 8000)
+        tcp_recv(dst, 200)
     };
     match got {
         Some(n) if n > 0 => {

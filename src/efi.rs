@@ -34,6 +34,7 @@ pub const GUID_ACPI20_TABLE: Guid = Guid::new(0x8868e871, 0xe4f1, 0x11d3, [0xbc,
 pub const GUID_ACPI10_TABLE: Guid = Guid::new(0xeb9d2d30, 0x2d88, 0x11d3, [0x9a, 0x16, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d]);
 pub const GUID_DEVICE_PATH: Guid = Guid::new(0x09576e91, 0x6d3f, 0x11d2, [0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b]);
 pub const GUID_FILE_INFO: Guid = Guid::new(0x09576e92, 0x6d3f, 0x11d2, [0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b]);
+pub const GUID_SIMPLE_NETWORK: Guid = Guid::new(0xa19832b9, 0xac25, 0x11d3, [0x9a, 0x2d, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d]);
 pub const GUID_HTTP_SERVICE_BINDING: Guid = Guid::new(0xbdc8e6af, 0xd9bc, 0x4379, [0xa7, 0x2a, 0xe0, 0xc4, 0xe7, 0x5d, 0xae, 0x1c]);
 pub const GUID_HTTP_PROTOCOL: Guid = Guid::new(0x7a59b29b, 0x910b, 0x4171, [0x82, 0x42, 0xa8, 0x5a, 0x0d, 0xf2, 0x5b, 0x5b]);
 pub const GUID_USB_IO: Guid = Guid::new(0x2b2f68d6, 0x0cd2, 0x44cf, [0x8e, 0x8b, 0xbb, 0xa2, 0x0b, 0x1b, 0x5b, 0x75]);
@@ -201,6 +202,95 @@ pub unsafe fn bs_connect_all_storage() {
         }
         bs_free_pool(buf2 as *mut u8);
     }
+}
+
+pub unsafe fn bs_disconnect_controller(handle: Handle) {
+    let f: extern "efiapi" fn(Handle, *mut Handle, *mut Handle) -> Status =
+        core::mem::transmute(bs_slot(31));
+    let _ = f(handle, core::ptr::null_mut(), core::ptr::null_mut());
+}
+
+pub unsafe fn bs_reconnect_all_network() {
+    let mut buf: *mut Handle = core::ptr::null_mut();
+    let mut n: usize = 0;
+    if status_ok(bs_locate_handle_buffer(&GUID_SIMPLE_NETWORK, &mut n, &mut buf)) && !buf.is_null() {
+        let mut i = 0;
+        while i < n {
+            bs_disconnect_controller(*buf.add(i));
+            bs_connect_controller(*buf.add(i));
+            i += 1;
+        }
+        bs_free_pool(buf as *mut u8);
+    }
+}
+
+pub unsafe fn bs_connect_all_network() {
+    let mut buf: *mut Handle = core::ptr::null_mut();
+    let mut n: usize = 0;
+    if status_ok(bs_locate_handle_buffer(&GUID_SIMPLE_NETWORK, &mut n, &mut buf)) && !buf.is_null() {
+        let mut i = 0;
+        while i < n {
+            bs_connect_controller(*buf.add(i));
+            i += 1;
+        }
+        bs_free_pool(buf as *mut u8);
+    }
+    let mut n2: usize = 0;
+    let mut buf2: *mut Handle = core::ptr::null_mut();
+    if status_ok(bs_locate_handle_buffer(&GUID_DEVICE_PATH, &mut n2, &mut buf2)) && !buf2.is_null() {
+        let mut i = 0;
+        while i < n2 {
+            bs_connect_controller(*buf2.add(i));
+            i += 1;
+        }
+        bs_free_pool(buf2 as *mut u8);
+    }
+}
+
+#[repr(C)]
+struct Ip4Config2 {
+    set_data: usize,
+    get_data: usize,
+    register_notify: usize,
+}
+
+#[repr(C)]
+struct Ip4Manual {
+    addr: [u8; 4],
+    mask: u8,
+    pad: [u8; 3],
+}
+
+#[repr(C)]
+struct Ip4List {
+    count: u32,
+    addr: [u8; 4],
+}
+
+pub unsafe fn bs_configure_firmware_ipv4(_ip: [u8; 4], _mask: [u8; 4], _gw: [u8; 4], _dns: [u8; 4]) -> bool {
+    let mut buf: *mut Handle = core::ptr::null_mut();
+    let mut n: usize = 0;
+    if !status_ok(bs_locate_handle_buffer(&GUID_IP4_CONFIG2, &mut n, &mut buf)) || buf.is_null() {
+        serial_print("[efi] no IP4Config2");
+        return false;
+    }
+    let mut ok = false;
+    let mut i = 0;
+    while i < n {
+        let mut p: *mut Ip4Config2 = core::ptr::null_mut();
+        if status_ok(bs_handle_protocol(*buf.add(i), &GUID_IP4_CONFIG2, &mut p as *mut *mut Ip4Config2 as *mut *mut c_void)) && !p.is_null() {
+            let f: extern "efiapi" fn(*mut Ip4Config2, u32, usize, *const c_void) -> Status =
+                core::mem::transmute((*p).set_data);
+            let policy: u32 = 0; /* DHCP */
+            let st = f(p, 1, 4, &policy as *const u32 as *const c_void);
+            serial_print("[efi] firmware DHCP policy=");
+            serial_u32(st as u32);
+            ok = status_ok(st);
+        }
+        i += 1;
+    }
+    bs_free_pool(buf as *mut u8);
+    ok
 }
 
 pub unsafe fn bs_handle_protocol(handle: Handle, proto: *const Guid, out: *mut *mut c_void) -> Status {

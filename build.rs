@@ -44,6 +44,24 @@ fn select_c(names: &[&str], env_key: &str, fallback: &str, clang_fallback: &str)
     (fallback.to_string(), false)
 }
 
+fn collect_tree(dir: &PathBuf, out: &mut Vec<PathBuf>) {
+    let rd = match fs::read_dir(dir) {
+        Ok(v) => v,
+        Err(_) => return,
+    };
+    for ent in rd {
+        let path = match ent {
+            Ok(e) => e.path(),
+            Err(_) => continue,
+        };
+        if path.is_dir() {
+            collect_tree(&path, out);
+        } else if path.extension().and_then(|s| s.to_str()) == Some("c") {
+            out.push(path);
+        }
+    }
+}
+
 fn collect_sources(dir: &PathBuf) -> Vec<(PathBuf, bool)> {
     let mut out = Vec::new();
     let rd = fs::read_dir(dir).unwrap_or_else(|e| panic!("无法读取 {:?}: {}", dir, e));
@@ -91,6 +109,7 @@ fn main() {
 
     println!("cargo:rerun-if-changed=kernel/include/hyw_kernel.h");
     println!("cargo:rerun-if-changed=kernel/core");
+    println!("cargo:rerun-if-changed=kernel/third_party/bearssl");
     println!("cargo:rerun-if-env-changed=HYW_CC");
     println!("cargo:rerun-if-env-changed=HYW_CXX");
 
@@ -131,11 +150,71 @@ fn main() {
             .arg("-fno-unwind-tables")
             .arg("-fno-pic")
             .arg("-mno-red-zone")
+            .arg("-mno-stack-arg-probe")
             .arg("-fno-omit-frame-pointer")
             .arg("-Wall")
             .arg("-Wextra")
             .arg("-I")
             .arg(kdir.join("include"))
+            .arg("-I")
+            .arg(kdir.join("third_party").join("bearssl").join("inc"))
+            .arg("-I")
+            .arg(kdir.join("third_party").join("bearssl"))
+            .arg("-o")
+            .arg(&obj)
+            .arg(src);
+        run(&mut cmd);
+        objs.push(obj);
+    }
+
+    /* BearSSL（TLS 1.2）单独编译，避免与内核 C 文件同名符号。 */
+    let bs_root = kdir.join("third_party").join("bearssl");
+    let mut bs_src: Vec<PathBuf> = Vec::new();
+    collect_tree(&bs_root.join("src"), &mut bs_src);
+    bs_src.sort();
+    for src in bs_src.iter() {
+        let name = src.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        if name == "sysrng.c"
+            || name.starts_with("aes_x86ni")
+            || name.starts_with("aes_pwr8")
+            || name == "ghash_pclmul.c"
+            || name == "ghash_pwr8.c"
+            || name == "chacha20_sse2.c"
+            || name == "poly1305_ctmulq.c"
+
+        {
+            continue;
+        }
+        let rel = src
+            .strip_prefix(&bs_root.join("src"))
+            .unwrap_or(src)
+            .to_string_lossy()
+            .replace('/', "_")
+            .replace('.', "_");
+        let obj = out.join(format!("bs_{}.o", rel));
+        let mut cmd = Command::new(&cc);
+        if cc_clang {
+            cmd.arg("--target=x86_64-pc-windows-msvc");
+        }
+        cmd.arg("-std=gnu11")
+            .arg("-c")
+            .arg("-O2")
+            .arg("-w")
+            .arg("-ffreestanding")
+            .arg("-fno-stack-protector")
+            .arg("-fno-builtin")
+            .arg("-fno-asynchronous-unwind-tables")
+            .arg("-fno-unwind-tables")
+            .arg("-fno-pic")
+            .arg("-mno-red-zone")
+            .arg("-mno-stack-arg-probe")
+            .arg("-fno-omit-frame-pointer")
+            .arg("-I")
+            .arg(kdir.join("include"))
+            .arg("-I")
+            .arg(bs_root.join("inc"))
+            .arg("-I")
+            .arg(bs_root.join("src"))
             .arg("-o")
             .arg(&obj)
             .arg(src);

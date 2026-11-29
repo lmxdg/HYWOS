@@ -8,7 +8,7 @@ if [ ! -f "$EFI" ]; then
   exit 1
 fi
 
-VERSION=1.2.8
+VERSION=1.2.9
 
 rm -rf build
 

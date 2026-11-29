@@ -1,9 +1,8 @@
 #![allow(dead_code)]
 
-//! HYWOS 最小 IPv4 网络栈（1.2.8）。
+//! HYWOS IPv4 网络栈（1.2.9）：ARP / DHCP / DNS / TCP / HTTP。
 //!
-//! 只保留用户要求的三件事：ARP、DHCP 动态地址分配、DNS A 记录解析。
-//! 传输层不实现 TCP；网页/AI/在线更新仍按离线应用处理。
+//! 传输层实现 TCP 客户端与明文 HTTP；HTTPS 由 UEFI HTTP/TLS 通道完成。
 
 use crate::efi::{bs_stall, serial_print};
 use crate::net;
@@ -191,6 +190,13 @@ unsafe fn next_ip(buf: &mut [u8]) -> Option<usize> {
                     }
                     arp_add(ip, mac);
                 } else if n >= 34 && get16(&tmp, 12) == 0x0800 {
+                    let mut sip = [0u8; 4];
+                    let mut smac = [0u8; 6];
+                    let mut q = 0;
+                    while q < 4 { sip[q] = tmp[26 + q]; q += 1; }
+                    q = 0;
+                    while q < 6 { smac[q] = tmp[6 + q]; q += 1; }
+                    if sip != [0; 4] { arp_add(sip, smac); }
                     let ihl = (tmp[14] & 0x0f) as usize * 4;
                     let tot = get16(&tmp, 16) as usize;
                     if ihl >= 20 && tot >= ihl && 14 + tot <= n {
@@ -637,4 +643,593 @@ pub unsafe fn dns_resolve(name: &str) -> Option<[u8; 4]> {
     }
     serial_print("[net] DNS timeout");
     None
+}
+/* ---------------- TCP / HTTP 客户端 ---------------- */
+
+static mut SPORT: u16 = 49152;
+
+struct Tcb {
+    ip: [u8; 4],
+    mac: [u8; 6],
+    sport: u16,
+    dport: u16,
+    snd_nxt: u32,
+    snd_una: u32,
+    rcv_nxt: u32,
+    state: u8,
+}
+
+static mut TCP: Tcb = Tcb {
+    ip: [0; 4],
+    mac: [0; 6],
+    sport: 0,
+    dport: 0,
+    snd_nxt: 0,
+    snd_una: 0,
+    rcv_nxt: 0,
+    state: 0,
+};
+
+static mut HTTPBUF: [u8; 16384] = [0; 16384];
+static mut TLS_RX: [u8; 16384] = [0; 16384];
+static mut TLS_RX_LEN: usize = 0;
+static mut TLS_RX_OFF: usize = 0;
+
+pub fn parse_url(url: &str) -> Option<(&str, &str, u16)> {
+    let b = url.as_bytes();
+    if b.len() < 8 || !url.starts_with("http://") {
+        return None;
+    }
+    let rest = &url[7..];
+    let rb = rest.as_bytes();
+    let mut host_end = rest.len();
+    let mut path_start = rest.len();
+    let mut i = 0;
+    while i < rb.len() {
+        if rb[i] == b'/' {
+            host_end = i;
+            path_start = i;
+            break;
+        }
+        i += 1;
+    }
+    let host = &rest[..host_end];
+    let path = if path_start < rest.len() { &rest[path_start..] } else { "/" };
+    let mut port = 80u16;
+    let mut h = host;
+    let mut j = 0;
+    while j < host.len() {
+        if host.as_bytes()[j] == b':' {
+            h = &host[..j];
+            let mut p = 0u16;
+            let mut k = j + 1;
+            while k < host.len() {
+                let c = host.as_bytes()[k];
+                if c < b'0' || c > b'9' {
+                    return None;
+                }
+                p = p * 10 + (c - b'0') as u16;
+                k += 1;
+            }
+            port = p;
+            break;
+        }
+        j += 1;
+    }
+    if h.is_empty() {
+        return None;
+    }
+    Some((h, path, port))
+}
+
+unsafe fn tcp_build(dst: [u8; 4], mac: [u8; 6], sport: u16, dport: u16, seq: u32, ack: u32, flags: u8, data: &[u8]) -> bool {
+    let mut seg = [0u8; 1460];
+    let hl = if flags & 0x02 != 0 { 24 } else { 20 };
+    put16(&mut seg, 0, sport);
+    put16(&mut seg, 2, dport);
+    put32(&mut seg, 4, seq);
+    put32(&mut seg, 8, ack);
+    seg[12] = ((hl / 4) as u8) << 4;
+    seg[13] = flags;
+    put16(&mut seg, 14, 64240);
+    put16(&mut seg, 16, 0);
+    put16(&mut seg, 18, 0);
+    let mut o = 20;
+    if hl == 24 {
+        seg[20] = 2;
+        seg[21] = 4;
+        put16(&mut seg, 22, 1460);
+        o = 24;
+    }
+    if data.len() > seg.len() - o {
+        return false;
+    }
+    let mut i = 0;
+    while i < data.len() {
+        seg[o + i] = data[i];
+        i += 1;
+    }
+    let seglen = o + data.len();
+    let c = cfg();
+    let mut ph = [0u8; 12];
+    i = 0;
+    while i < 4 {
+        ph[i] = c.ip[i];
+        ph[4 + i] = dst[i];
+        i += 1;
+    }
+    ph[8] = 0;
+    ph[9] = 6;
+    put16(&mut ph, 10, seglen as u16);
+    let mut sum = 0u32;
+    let mut k = 0;
+    while k < 12 {
+        sum += get16(&ph, k) as u32;
+        k += 2;
+    }
+    let mut j = 0;
+    while j + 1 < seglen {
+        sum += get16(&seg, j) as u32;
+        j += 2;
+    }
+    if j < seglen {
+        sum += (seg[j] as u32) << 8;
+    }
+    while sum >> 16 != 0 {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    let ck = !(sum as u16);
+    put16(&mut seg, 16, if ck == 0 { 0xffff } else { ck });
+    let mut ip = [0u8; 1500];
+    let n = ip_build(c.ip, dst, 6, &seg[..seglen], &mut ip);
+    send_frame(mac, 0x0800, &ip[..n])
+}
+
+unsafe fn tcp_connect(ip: [u8; 4], port: u16) -> bool {
+    if !ensure() {
+        return false;
+    }
+    let c = cfg();
+    let same = ip[0] == c.ip[0] && ip[1] == c.ip[1] && ip[2] == c.ip[2];
+    let nexthop = if same { ip } else { c.gw };
+    let mac = match arp_resolve(nexthop, 900) {
+        Some(m) => m,
+        None => return false,
+    };
+    let sport = SPORT;
+    SPORT = SPORT.wrapping_add(1);
+    if SPORT < 49152 {
+        SPORT = 49152;
+    }
+    let t = &mut *core::ptr::addr_of_mut!(TCP);
+    t.ip = ip;
+    t.mac = mac;
+    t.sport = sport;
+    t.dport = port;
+    t.snd_nxt = 0x2000_0000u32.wrapping_add((sport as u32) << 8);
+    t.snd_una = t.snd_nxt;
+    t.rcv_nxt = 0;
+    t.state = 1;
+    if !tcp_build(ip, mac, sport, port, t.snd_nxt, 0, 0x02, &[]) {
+        return false;
+    }
+    t.snd_nxt = t.snd_nxt.wrapping_add(1);
+    let mut ms = 0u32;
+    while ms < 1800 {
+        let mut b = [0u8; 1600];
+        if let Some(n) = next_ip(&mut b) {
+            if n >= 34 && b[9] == 6 {
+                let ihl = (b[0] & 0x0f) as usize * 4;
+                if n >= ihl + 20 {
+                    let sp = get16(&b, ihl);
+                    let dp = get16(&b, ihl + 2);
+                    if dp == sport && sp == port {
+                        let seq = get32(&b, ihl + 4);
+                        let ack = get32(&b, ihl + 8);
+                        let flags = b[ihl + 13];
+                        if flags & 0x12 == 0x12 && ack == t.snd_nxt {
+                            t.rcv_nxt = seq.wrapping_add(1);
+                            t.snd_una = ack;
+                            t.state = 2;
+                            let _ = tcp_build(ip, mac, sport, port, t.snd_nxt, t.rcv_nxt, 0x10, &[]);
+                            return true;
+                        }
+                        if flags & 0x04 != 0 {
+                            t.state = 0;
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        bs_stall(1000);
+        ms += 1;
+    }
+    t.state = 0;
+    false
+}
+
+unsafe fn tcp_send_data(data: &[u8]) -> bool {
+    let t = &mut *core::ptr::addr_of_mut!(TCP);
+    if t.state != 2 {
+        return false;
+    }
+    if !tcp_build(t.ip, t.mac, t.sport, t.dport, t.snd_nxt, t.rcv_nxt, 0x18, data) {
+        return false;
+    }
+    t.snd_nxt = t.snd_nxt.wrapping_add(data.len() as u32);
+    let mut ms = 0u32;
+    while ms < 1000 {
+        let mut b = [0u8; 1600];
+        if let Some(n) = next_ip(&mut b) {
+            if n >= 34 && b[9] == 6 {
+                let ihl = (b[0] & 0x0f) as usize * 4;
+                if n >= ihl + 20 && get16(&b, ihl + 2) == t.sport {
+                    let ack = get32(&b, ihl + 8);
+                    if ack.wrapping_sub(t.snd_una) > 0 && ack.wrapping_sub(t.snd_nxt) <= 0 {
+                        t.snd_una = ack;
+                        return true;
+                    }
+                }
+            }
+        }
+        bs_stall(1000);
+        ms += 1;
+    }
+    false
+}
+
+unsafe fn tcp_recv(out: &mut [u8], timeout_ms: u32) -> Option<usize> {
+    let t = &mut *core::ptr::addr_of_mut!(TCP);
+    let mut got = 0usize;
+    let mut ms = 0u32;
+    while ms < timeout_ms {
+        let mut b = [0u8; 1600];
+        if let Some(n) = next_ip(&mut b) {
+            if n >= 34 && b[9] == 6 {
+                let ihl = (b[0] & 0x0f) as usize * 4;
+                if n >= ihl + 20 {
+                    let sp = get16(&b, ihl);
+                    let dp = get16(&b, ihl + 2);
+                    if dp == t.sport && sp == t.dport {
+                        let seq = get32(&b, ihl + 4);
+                        let ack = get32(&b, ihl + 8);
+                        let flags = b[ihl + 13];
+                        let hl = ((b[ihl + 12] >> 4) as usize) * 4;
+                        if flags & 0x10 != 0 {
+                            t.snd_una = ack;
+                        }
+                        let dlen = n.saturating_sub(ihl + hl);
+                        if dlen > 0 && seq == t.rcv_nxt {
+                            let mut k = 0;
+                            while k < dlen && got < out.len() {
+                                out[got] = b[ihl + hl + k];
+                                got += 1;
+                                k += 1;
+                            }
+                            t.rcv_nxt = t.rcv_nxt.wrapping_add(dlen as u32);
+                            let _ = tcp_build(t.ip, t.mac, t.sport, t.dport, t.snd_nxt, t.rcv_nxt, 0x10, &[]);
+                        } else if dlen > 0 && seq.wrapping_add(dlen as u32) == t.rcv_nxt {
+                            let _ = tcp_build(t.ip, t.mac, t.sport, t.dport, t.snd_nxt, t.rcv_nxt, 0x10, &[]);
+                        }
+                        if flags & 0x01 != 0 {
+                            t.rcv_nxt = t.rcv_nxt.wrapping_add(1);
+                            let _ = tcp_build(t.ip, t.mac, t.sport, t.dport, t.snd_nxt, t.rcv_nxt, 0x10, &[]);
+                            t.state = 0;
+                            return if got > 0 { Some(got) } else { None };
+                        }
+                    }
+                }
+            }
+        }
+        bs_stall(1000);
+        ms += 1;
+    }
+    if got > 0 { Some(got) } else { None }
+}
+
+/// 自研 TCP/IP 栈的明文 HTTP GET。HTTPS 由 BearSSL TLS 通道完成。
+pub unsafe fn http_get(url: &str, out: &mut [u8]) -> Option<usize> {
+    let (host, path, port) = match parse_url(url) {
+        Some(v) => v,
+        None => return None,
+    };
+    let ip = match dns_resolve(host) {
+        Some(v) => v,
+        None => return None,
+    };
+    if !tcp_connect(ip, port) {
+        return None;
+    }
+    let mut req = [0u8; 512];
+    let mut rl = 0usize;
+    for c in "GET ".bytes() { req[rl] = c; rl += 1; }
+    for c in path.bytes() {
+        if rl < 220 { req[rl] = c; rl += 1; }
+    }
+    for c in " HTTP/1.0\r\nHost: ".bytes() { req[rl] = c; rl += 1; }
+    for c in host.bytes() {
+        if rl < 400 { req[rl] = c; rl += 1; }
+    }
+    for c in "\r\nUser-Agent: HYWOS/1.2.9\r\nAccept: */*\r\nConnection: close\r\n\r\n".bytes() {
+        if rl < req.len() { req[rl] = c; rl += 1; }
+    }
+    if !tcp_send_data(&req[..rl]) {
+        return None;
+    }
+    let buf = &mut *core::ptr::addr_of_mut!(HTTPBUF);
+    let mut total = 0usize;
+    let mut ms = 0u32;
+    while ms < 6000 {
+        let mut tmp = [0u8; 1460];
+        match tcp_recv(&mut tmp, 400) {
+            Some(n) => {
+                let mut i = 0;
+                while i < n && total < buf.len() {
+                    buf[total] = tmp[i];
+                    total += 1;
+                    i += 1;
+                }
+                if total >= buf.len() {
+                    break;
+                }
+            }
+            None => {
+                if TCP.state == 0 { break; }
+                ms += 400;
+            }
+        }
+        if TCP.state == 0 {
+            break;
+        }
+    }
+    let mut hdr_end = 0usize;
+    let mut i = 0;
+    while i + 3 < total {
+        if buf[i] == b'\r' && buf[i + 1] == b'\n' && buf[i + 2] == b'\r' && buf[i + 3] == b'\n' {
+            hdr_end = i + 4;
+            break;
+        }
+        i += 1;
+    }
+    let body = &buf[hdr_end..total];
+    let n = if body.len() > out.len() { out.len() } else { body.len() };
+    let mut k = 0;
+    while k < n {
+        out[k] = body[k];
+        k += 1;
+    }
+    Some(n)
+}
+
+/* ---------------- TLS/HTTPS 桥接（供 BearSSL 调用） ---------------- */
+
+#[no_mangle]
+pub unsafe extern "efiapi" fn hyw_tcp_connect(ip: *const u8, port: u32) -> i32 {
+    if ip.is_null() {
+        return 0;
+    }
+    let mut a = [0u8; 4];
+    let mut i = 0;
+    while i < 4 {
+        a[i] = *ip.add(i);
+        i += 1;
+    }
+    TLS_RX_LEN = 0;
+    TLS_RX_OFF = 0;
+    if tcp_connect(a, port as u16) { 1 } else { 0 }
+}
+
+#[no_mangle]
+pub unsafe extern "efiapi" fn hyw_tcp_write(buf: *const u8, len: u32) -> i32 {
+    if buf.is_null() || len == 0 {
+        return 0;
+    }
+    let data = core::slice::from_raw_parts(buf, len as usize);
+    let mut off = 0usize;
+    while off < data.len() {
+        let end = if off + 1200 < data.len() { off + 1200 } else { data.len() };
+        if !tcp_send_data(&data[off..end]) {
+            return -1;
+        }
+        off = end;
+    }
+    len as i32
+}
+
+#[no_mangle]
+pub unsafe extern "efiapi" fn hyw_tcp_read(buf: *mut u8, len: u32) -> i32 {
+    if buf.is_null() || len == 0 {
+        return -1;
+    }
+    let out = core::slice::from_raw_parts_mut(buf, len as usize);
+    if TLS_RX_OFF < TLS_RX_LEN {
+        let avail = TLS_RX_LEN - TLS_RX_OFF;
+        let take = if avail < out.len() { avail } else { out.len() };
+        let src = &*core::ptr::addr_of!(TLS_RX);
+        let mut i = 0;
+        while i < take {
+            out[i] = src[TLS_RX_OFF + i];
+            i += 1;
+        }
+        TLS_RX_OFF += take;
+        return take as i32;
+    }
+    let got = {
+        let dst = &mut *core::ptr::addr_of_mut!(TLS_RX);
+        tcp_recv(dst, 8000)
+    };
+    match got {
+        Some(n) if n > 0 => {
+            TLS_RX_LEN = n;
+            TLS_RX_OFF = 0;
+            let take = if n < out.len() { n } else { out.len() };
+            let src = &*core::ptr::addr_of!(TLS_RX);
+            let mut i = 0;
+            while i < take {
+                out[i] = src[i];
+                i += 1;
+            }
+            TLS_RX_OFF = take;
+            take as i32
+        }
+        _ => {
+            if TCP.state == 0 { -1 } else { 0 }
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "efiapi" fn hyw_tcp_close() {
+    TLS_RX_LEN = 0;
+    TLS_RX_OFF = 0;
+    let t = &mut *core::ptr::addr_of_mut!(TCP);
+    if t.state == 2 {
+        let _ = tcp_build(t.ip, t.mac, t.sport, t.dport, t.snd_nxt, t.rcv_nxt, 0x11, &[]);
+        t.snd_nxt = t.snd_nxt.wrapping_add(1);
+        t.state = 0;
+    }
+}
+
+fn days_from_civil(y: i32, m: i32, d: i32) -> i64 {
+    let y = y - if m <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = m + if m > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    (era as i64) * 146097 + doe as i64 - 719468
+}
+
+fn epoch_time() -> (u32, u32) {
+    unsafe {
+        if let Some(t) = crate::hw::get_time() {
+            let days = days_from_civil(t.year as i32, t.month as i32, t.day as i32);
+            if days > 0 {
+                return ((days + 719528) as u32, (t.hour as u32) * 3600 + (t.minute as u32) * 60 + t.second as u32);
+            }
+        }
+    }
+    /* 2026-01-01 fallback */
+    ((days_from_civil(2026, 1, 1) + 719528) as u32, 0)
+}
+
+fn parse_https(url: &str) -> Option<(&str, &str, u16)> {
+    if !url.starts_with("https://") {
+        return None;
+    }
+    let rest = &url[8..];
+    let rb = rest.as_bytes();
+    let mut host_end = rest.len();
+    let mut path_start = rest.len();
+    let mut i = 0;
+    while i < rb.len() {
+        if rb[i] == b'/' {
+            host_end = i;
+            path_start = i;
+            break;
+        }
+        i += 1;
+    }
+    let host = &rest[..host_end];
+    let path = if path_start < rest.len() { &rest[path_start..] } else { "/" };
+    let mut port = 443u16;
+    let mut h = host;
+    let mut j = 0;
+    while j < host.len() {
+        if host.as_bytes()[j] == b':' {
+            h = &host[..j];
+            let mut p = 0u16;
+            let mut k = j + 1;
+            while k < host.len() {
+                let c = host.as_bytes()[k];
+                if c < b'0' || c > b'9' { return None; }
+                p = p * 10 + (c - b'0') as u16;
+                k += 1;
+            }
+            port = p;
+            break;
+        }
+        j += 1;
+    }
+    if h.is_empty() { None } else { Some((h, path, port)) }
+}
+
+extern "efiapi" {
+    fn hyw_tls_https_get(
+        host: *const u8,
+        host_len: u32,
+        ip: *const u8,
+        port: u32,
+        path: *const u8,
+        path_len: u32,
+        out: *mut u8,
+        out_cap: u32,
+        err: *mut u32,
+        days: u32,
+        secs: u32,
+    ) -> i32;
+    fn hyw_tls_https_post(
+        host: *const u8,
+        host_len: u32,
+        ip: *const u8,
+        port: u32,
+        path: *const u8,
+        path_len: u32,
+        auth: *const u8,
+        auth_len: u32,
+        body: *const u8,
+        body_len: u32,
+        out: *mut u8,
+        out_cap: u32,
+        err: *mut u32,
+        days: u32,
+        secs: u32,
+    ) -> i32;
+}
+
+/// BearSSL TLS 1.2 HTTPS GET，返回响应正文长度。
+pub unsafe fn https_get(url: &str, out: &mut [u8]) -> Option<usize> {
+    let (host, path, port) = match parse_https(url) {
+        Some(v) => v,
+        None => { serial_print("[tls] url fail"); return None; }
+    };
+    let ip = match dns_resolve(host) {
+        Some(v) => v,
+        None => { serial_print("[tls] dns fail"); return None; }
+    };
+    let (days, secs) = epoch_time();
+    let mut err = 0u32;
+    let n = hyw_tls_https_get(
+        host.as_ptr(), host.len() as u32,
+        ip.as_ptr(), port as u32,
+        path.as_ptr(), path.len() as u32,
+        out.as_mut_ptr(), out.len() as u32,
+        &mut err, days, secs,
+    );
+    if n < 0 {
+        return None;
+    }
+    Some(n as usize)
+}
+
+/// BearSSL TLS 1.2 HTTPS POST（JSON + Bearer）。
+pub unsafe fn https_post(url: &str, auth: &[u8], body: &[u8], out: &mut [u8]) -> Option<usize> {
+    let (host, path, port) = parse_https(url)?;
+    let ip = dns_resolve(host)?;
+    let (days, secs) = epoch_time();
+    let mut err = 0u32;
+    let n = hyw_tls_https_post(
+        host.as_ptr(), host.len() as u32,
+        ip.as_ptr(), port as u32,
+        path.as_ptr(), path.len() as u32,
+        auth.as_ptr(), auth.len() as u32,
+        body.as_ptr(), body.len() as u32,
+        out.as_mut_ptr(), out.len() as u32,
+        &mut err, days, secs,
+    );
+    if n < 0 {
+        return None;
+    }
+    Some(n as usize)
 }

@@ -484,7 +484,7 @@ impl Ui {
         }
         self.draw_start_mark(28, cy, 26);
         g.text(46, 7, "HYWOS", rgb(236, 244, 255), 1);
-        g.text(46, 24, "1.2.8 · AURORA", rgb(84, 206, 190), 1);
+        g.text(46, 24, "1.2.9 · AURORA", rgb(84, 206, 190), 1);
 
         /* 全局搜索 */
         let sx = w / 2 - 140;
@@ -766,7 +766,7 @@ impl Ui {
         if self.hover == 201 { g.round_rect(cx2 - 8, by + 2, 40, 32, 10, rgb(84, 206, 190), 34); }
         g.line(cx2 + 2, by + 10, cx2 + 18, by + 26, rgb(196, 214, 236), 230);
         g.line(cx2 + 18, by + 10, cx2 + 2, by + 26, rgb(196, 214, 236), 230);
-        g.text_center(px + pw / 2, py + ph - 18, "HYWOS 1.2.8", rgb(104, 122, 148), 1);
+        g.text_center(px + pw / 2, py + ph - 18, "HYWOS 1.2.9", rgb(104, 122, 148), 1);
     }
 
     unsafe fn draw_desk_icons(&self) {

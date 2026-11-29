@@ -651,15 +651,45 @@ impl Suite {
         if ch == 13 {
             self.editing = false;
             if self.url_len == 0 { return true; }
-            let _u = core::str::from_utf8_unchecked(&self.url[..self.url_len]);
-            self.page_len = 0;
-            for c in "HYWOS 浏览器\n\n1.2.8 已实现 e1000、DHCP 与 DNS，\n但尚未实现 TCP/HTTP。\n\n本地页面、离线笔记与已安装应用仍可使用。\n".bytes() {
-                if self.page_len < self.page.len() {
-                    self.page[self.page_len] = c;
-                    self.page_len += 1;
+            let u = core::str::from_utf8_unchecked(&self.url[..self.url_len]);
+            let mut buf = [0u8; 1600];
+            let is_http = u.starts_with("http://");
+            let is_https = u.starts_with("https://");
+            if is_http {
+                match crate::netstack::http_get(u, &mut buf) {
+                    Some(n) => {
+                        self.page_len = 0;
+                        let mut k = 0;
+                        while k < n && self.page_len < self.page.len() - 1 {
+                            let c = buf[k];
+                            if c == b'\r' { k += 1; continue; }
+                            self.page[self.page_len] = if c < 0x20 && c != b'\n' { b' ' } else { c };
+                            self.page_len += 1;
+                            k += 1;
+                        }
+                        self.msg("页面已加载（自研 TCP/HTTP）", true);
+                    }
+                    None => self.msg("HTTP 请求失败：检查 DNS/网关/TCP", false),
                 }
+            } else if is_https {
+                match crate::http::get(u, &mut buf) {
+                    Ok(n) => {
+                        self.page_len = 0;
+                        let mut k = 0;
+                        while k < n && self.page_len < self.page.len() - 1 {
+                            let c = buf[k];
+                            if c == b'\r' { k += 1; continue; }
+                            self.page[self.page_len] = if c < 0x20 && c != b'\n' { b' ' } else { c };
+                            self.page_len += 1;
+                            k += 1;
+                        }
+                        self.msg("页面已加载（UEFI HTTP/TLS）", true);
+                    }
+                    Err(_) => self.msg("HTTPS 失败：固件未提供 HTTP/TLS", false),
+                }
+            } else {
+                self.msg("请输入 http:// 或 https:// 地址", false);
             }
-            self.msg("需要 TCP/HTTP，1.2.8 暂不支持在线网页", false);
             return true;
         }
         if ch == 8 || scan == 0x17 {
@@ -1609,8 +1639,8 @@ unsafe fn seed_home() {
     let seeds = [
         ("\\home\\user\\Notes\\welcome.txt", "欢迎使用 HYWOS 备忘录\nCtrl+S 保存，Enter 换行。\n"),
         ("\\home\\user\\Contacts\\contacts.txt", "HYWOS 支持|10086|support@hywos.local\n"),
-        ("\\home\\user\\Messages\\threads.txt", "系统|欢迎使用 HYWOS 1.2.8 信息|--:--\n"),
-        ("\\home\\user\\Mail\\inbox.txt", "HYWOS 团队|欢迎使用 1.2.8|--:--\n"),
+        ("\\home\\user\\Messages\\threads.txt", "系统|欢迎使用 HYWOS 1.2.9 信息|--:--\n"),
+        ("\\home\\user\\Mail\\inbox.txt", "HYWOS 团队|欢迎使用 1.2.9|--:--\n"),
     ];
     let mut i = 0;
     while i < seeds.len() {

@@ -39,7 +39,7 @@ impl Terminal {
         self.hist = 0;
         self.cwd = Str80::empty();
         self.cwd.push_str(HOME);
-        self.print("HYWOS 终端 1.2.8 (x86_64 UEFI)");
+        self.print("HYWOS 终端 1.2.9 (x86_64 UEFI)");
         self.print("输入 help 查看可用命令，支持中文显示。");
         self.print("");
     }
@@ -110,6 +110,8 @@ impl Terminal {
                 self.print("dhcp        重新执行 DHCP 动态地址分配");
                 self.print("resolve <域名>  DNS A 记录解析");
                 self.print("ping <IP>   ARP/ICMP 连通性测试");
+                self.print("http <URL>  自研 TCP HTTP / UEFI TLS HTTPS");
+                self.print("netspeed    在线下载测速（HTTPS）");
                 self.print("kernel      C/C++ 内核与 C++ 驱动总线状态");
                 self.print("kheap       内核堆统计（C 内存管理器）");
                 self.print("ktasks      内核协作调度器任务表");
@@ -220,7 +222,7 @@ impl Terminal {
                     }
                 }
             }
-            "uname" => self.print("HYWOS 1.2.8 x86_64 UEFI (C/C++ kernel + Rust UI)"),
+            "uname" => self.print("HYWOS 1.2.9 x86_64 UEFI (C/C++ kernel + Rust UI)"),
             "ring3" => {
                 let r = crate::ring3::run(false);
                 let mut i = 0;
@@ -242,7 +244,7 @@ impl Terminal {
                 }
             }
             "sysdiag" => {
-                self.print("HYWOS 1.2.8 · MEMZ-LMXDG 系统诊断");
+                self.print("HYWOS 1.2.9 · MEMZ-LMXDG 系统诊断");
                 self.print(if crate::hw::cpu().acpi_ok { "ACPI: MADT 已解析" } else { "ACPI: 未找到" });
                 self.print(if crate::power::acpi_ready() { "FADT: 已找到（软关机可用）" } else { "FADT: 未找到" });
                 let (ct, ce) = crate::hw::smp();
@@ -449,9 +451,74 @@ impl Terminal {
                     self.print("IP 格式错误");
                 }
             }
-            "http" | "netspeed" => {
-                self.print("1.2.8 只实现 e1000 + DHCP + DNS，未实现 TCP/HTTP。");
-                self.print("浏览器、AI、在线更新仍保持离线界面。");
+            "http" | "https" => {
+                if na < 2 {
+                    self.print("用法: http <URL>，支持 http:// 与 https://");
+                } else {
+                    let u = args[1];
+                    let mut buf = [0u8; 1600];
+                    let mut tls_err = 0u32;
+                    let got = if u.starts_with("http://") {
+                        crate::netstack::http_get(u, &mut buf)
+                    } else if u.starts_with("https://") {
+                        match crate::http::get(u, &mut buf) {
+                            Ok(n) => Some(n),
+                            Err(e) => { tls_err = e; None }
+                        }
+                    } else {
+                        None
+                    };
+                    match got {
+                        Some(n) => {
+                            self.print(if u.starts_with("https://") { "HTTPS 响应正文（UEFI TLS）：" } else { "HTTP 响应正文（自研 TCP）：" });
+                            let mut off = 0;
+                            let mut rows = 0;
+                            while off < n && rows < 12 {
+                                let mut line = [0u8; 92];
+                                let mut l = 0;
+                                while off < n && buf[off] != b'\n' && l < 90 {
+                                    line[l] = if buf[off] == b'\r' { b' ' } else { buf[off] };
+                                    l += 1;
+                                    off += 1;
+                                }
+                                if off < n && buf[off] == b'\n' { off += 1; }
+                                self.print(core::str::from_utf8_unchecked(&line[..l]));
+                                rows += 1;
+                            }
+                        }
+                        None => {
+                            if u.starts_with("https://") {
+                                let mut eb = [0u8; 64];
+                                let mut el = 0usize;
+                                for c in "HTTPS 失败，UEFI HTTP 错误码 ".bytes() { eb[el] = c; el += 1; }
+                                el += hw::num2(&mut eb[el..], tls_err, 1);
+                                self.print(core::str::from_utf8_unchecked(&eb[..el]));
+                            } else {
+                                self.print("HTTP 失败：检查 DHCP/DNS/TCP。");
+                            }
+                        },
+                    }
+                }
+            }
+            "netspeed" => {
+                self.print("正在通过 HTTPS 下载 example.com ...");
+                let mut buf = [0u8; 8192];
+                let t0 = crate::hw::uptime_secs();
+                match crate::http::get("https://example.com/", &mut buf) {
+                    Ok(n) => {
+                        let t1 = crate::hw::uptime_secs();
+                        let dt = if t1 > t0 { t1 - t0 } else { 0 };
+                        let mut b = [0u8; 80];
+                        let mut l = 0usize;
+                        for c in "下载 ".bytes() { b[l] = c; l += 1; }
+                        l += hw::num2(&mut b[l..], n as u32, 1);
+                        for c in " 字节，耗时 ".bytes() { b[l] = c; l += 1; }
+                        l += hw::num2(&mut b[l..], dt, 1);
+                        for c in " 秒".bytes() { b[l] = c; l += 1; }
+                        self.print(core::str::from_utf8_unchecked(&b[..l]));
+                    }
+                    Err(_) => self.print("HTTPS 测速失败：固件未提供 HTTP/TLS 或网络不可用"),
+                }
             }
             "kheap" => {
                 let hs = crate::ckernel::heap_stats();
@@ -1152,7 +1219,7 @@ unsafe fn draw_settings(s: &mut Settings, g: &Gfx, x: i32, y: i32, w: i32, h: i3
         }
         2 => {
             g.text(cx, cy, "软件更新", rgb(36, 42, 58), 2);
-            g.text(cx, cy + 34, "当前版本 1.2.8 · 离线 .updpkg 更新", rgb(132, 140, 158), 1);
+            g.text(cx, cy + 34, "当前版本 1.2.9 · 离线 .updpkg 更新", rgb(132, 140, 158), 1);
             let by = cy + 58;
             btn(g, cx, by, 140, 34, "检查更新 (C)", true);
             let can_dl = s.update_state == 2;
@@ -1215,7 +1282,7 @@ unsafe fn draw_settings(s: &mut Settings, g: &Gfx, x: i32, y: i32, w: i32, h: i3
             }
             g.text(cx, cy + 308, core::str::from_utf8_unchecked(&dev[..dl]), rgb(118, 128, 148), 1);
             g.text(cx, cy + 334, "离线检测：\\updates\\*.updpkg", rgb(150, 158, 176), 1);
-            g.text(cx, cy + 356, "1.2.8 未实现 TCP/HTTPS，更新保持离线", rgb(150, 158, 176), 1);
+            g.text(cx, cy + 356, "在线检测 GitHub Releases 或使用本地 .updpkg", rgb(150, 158, 176), 1);
             g.text(cx, cy + 378, "更新只替换内核文件，用户数据保留", rgb(150, 158, 176), 1);
             if s.msg_len > 0 {
                 let m = core::str::from_utf8_unchecked(&s.msg[..s.msg_len]);
@@ -1380,11 +1447,11 @@ unsafe fn draw_about(g: &Gfx, x: i32, y: i32, w: i32, h: i32) {
     g.round_rect(lx - 6, ly - 6, 108, 108, 24, rgb(16, 26, 58), 40);
     g.blit_rgba(lx, ly, 96, 96, &crate::logo::LOGO_RGBA, crate::logo::LOGO_SIZE as i32, crate::logo::LOGO_SIZE as i32);
     g.big_text(cx - 40, y + 138, "HYWOS", rgb(28, 36, 56), 255);
-    g.text_center(cx, y + 190, "C/C++ 内核桌面版 · 版本 1.2.8", rgb(108, 118, 140), 1);
+    g.text_center(cx, y + 190, "C/C++ 内核桌面版 · 版本 1.2.9", rgb(108, 118, 140), 1);
     let vx = x + 22 + 40;
     let mut ry = y + 212;
     g.text(x + 22, ry, "内核", rgb(68, 78, 98), 1);
-    g.text(vx, ry, "HYWOS Kernel 1.2.8（C/C++ 内核 + Rust UI）", rgb(68, 78, 98), 1);
+    g.text(vx, ry, "HYWOS Kernel 1.2.9（C/C++ 内核 + Rust UI）", rgb(68, 78, 98), 1);
     ry += 19;
     g.text(x + 22, ry, "架构", rgb(68, 78, 98), 1);
     let mut ab = [0u8; 64];
@@ -1854,7 +1921,7 @@ unsafe fn do_check_update(s: &mut Settings) {
     match crate::updater::check_update() {
         crate::updater::Check::Latest(_a, _b, _c) => {
             s.update_state = 1;
-            set_update_msg(s, true, "已是最新版本 1.2.8");
+            set_update_msg(s, true, "已是最新版本 1.2.9");
         }
         crate::updater::Check::Available(r) => {
             s.release = r;

@@ -1,5 +1,5 @@
 #!/bin/sh
-# HYWOS 1.2.8 QEMU 运行脚本（UEFI / OVMF）
+# HYWOS 1.2.9 QEMU 运行脚本（UEFI / OVMF）
 set -e
 cd "$(dirname "$0")/.."
 
@@ -67,7 +67,7 @@ if [ ! -f "$VARS" ]; then
   cp "$OVMF_VARS" "$VARS"
 fi
 
-echo "启动 HYWOS 1.2.8（$QEMU_BIN）：$IMG"
+echo "启动 HYWOS 1.2.9（$QEMU_BIN）：$IMG"
 exec "$QEMU_BIN" \
   -M q35 -m 512 -smp 2 -vga std \
   -netdev user,id=n0 -device e1000,netdev=n0 \

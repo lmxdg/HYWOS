@@ -160,9 +160,41 @@ impl AiState {
             self.set_status(false, "请输入内容后按 Enter");
             return AppAction::None;
         }
+        let mut body = [0u8; 4096];
+        let mut bl = 0usize;
+        push_s(&mut body, &mut bl, b"{\"model\":\"");
+        for i in 0..self.model_len { push_b(&mut body, &mut bl, self.model[i]); }
+        push_s(&mut body, &mut bl, b"\",\"messages\":[{\"role\":\"system\",\"content\":\"");
+        let sys = "你是 HYWOS 1.2.9 的 AI 助手，开发方 MEMZ-LMXDG。系统为 C/C++ 内核 + Rust Aurora 2.0 UI。可用动作：[[OPEN:terminal]] [[OPEN:settings]] [[OPEN:files]] [[OPEN:office]] [[BRIGHTNESS:0-100]] [[VOLUME:0-100]] [[WALLPAPER:0-4]] [[SCALE:100|125|150]] [[SHUTDOWN]] [[REBOOT]]。请用中文简洁回答，需要操作系统时在末尾单独输出动作标记。";
+        json_escape(sys.as_bytes(), &mut body, &mut bl);
+        push_s(&mut body, &mut bl, b"\"},{\"role\":\"user\",\"content\":\"");
+        json_escape(&self.input[..self.input_len], &mut body, &mut bl);
+        push_s(&mut body, &mut bl, b"\"}],\"temperature\":0.7}");
+        self.set_status(true, "正在请求在线模型…");
+        self.busy = true;
+        let mut out = [0u8; 8192];
+        let url = core::str::from_utf8_unchecked(&self.endpoint[..self.endpoint_len]);
+        let res = crate::http::post(url, &self.key[..self.key_len], &body[..bl], &mut out);
         self.busy = false;
-        self.set_status(false, "1.2.8 未实现 TCP/HTTPS，AI 在线请求不可用；配置界面保留");
-        AppAction::None
+        match res {
+            Ok(n) => {
+                self.reply_len = extract_content(&out[..n], &mut self.reply);
+                if self.reply_len == 0 {
+                    self.set_status(false, "响应解析失败（检查 endpoint/model）");
+                    return AppAction::None;
+                }
+                self.input_len = 0;
+                self.set_status(true, "回复已生成");
+                let mut rbuf = [0u8; 2048];
+                let mut k = 0usize;
+                while k < self.reply_len { rbuf[k] = self.reply[k]; k += 1; }
+                return self.actions(&rbuf[..self.reply_len]);
+            }
+            Err(_) => {
+                self.set_status(false, "请求失败：检查 HTTPS endpoint/key");
+                AppAction::None
+            }
+        }
     }
 
     unsafe fn actions(&mut self, reply: &[u8]) -> AppAction {

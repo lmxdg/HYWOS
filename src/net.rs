@@ -2,7 +2,7 @@
 
 //! Intel e1000（82540EM / 82574L 兼容）以太网驱动。
 //!
-//! 1.2.8 重新引入网络，但只实现用户要求的 e1000 路径：
+//! 1.2.8 重新引入 e1000；1.2.9 在网络栈上补齐 TCP/HTTP/HTTPS（BearSSL TLS）。
 //! PCI 枚举 -> MMIO -> TX/RX 描述符环 -> 以太网帧收发。
 //! DHCP/DNS 在 `netstack.rs` 中实现。
 
@@ -204,18 +204,29 @@ unsafe fn e1000_send(f: &[u8]) -> bool {
     if !info().present || info().kind != KIND_E1000 || f.len() > 2048 {
         return false;
     }
-    let idx = E_TX_TAIL;
+    let mut idx = E_TX_TAIL;
+    if mr(0x3818) != idx as u32 {
+        /* 固件/外部代理可能推进过 TDT，空环后从 0 重建。 */
+        mw(0x3810, 0);
+        mw(0x3818, 0);
+        idx = 0;
+    }
     let txd = core::ptr::addr_of_mut!(E_TXD) as *mut TxD;
     let txb = core::ptr::addr_of_mut!(E_TXB) as *mut u8;
     let buf = txb.add(idx * 2048);
+    let len = if f.len() < 60 { 60 } else { f.len() };
     let mut i = 0;
     while i < f.len() {
         *buf.add(i) = f[i];
         i += 1;
     }
+    while i < len {
+        *buf.add(i) = 0;
+        i += 1;
+    }
     let dd = &mut *txd.add(idx);
     dd.addr = phys_u32(buf) as u64;
-    dd.len = f.len() as u16;
+    dd.len = len as u16;
     dd.cso = 0;
     dd.cmd = 0x0B;
     dd.status = 0;

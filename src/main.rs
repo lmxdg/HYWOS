@@ -10,6 +10,8 @@ mod diskfmt;
 mod input;
 mod installer;
 mod logo;
+mod net;
+mod netstack;
 mod port;
 mod power;
 mod display;
@@ -42,7 +44,7 @@ pub extern "efiapi" fn efi_main(image: Handle, systab: *mut SystemTable) -> Stat
         }
         BS = (*ST).boot_services;
         installer::set_image(image);
-        debug_print("HYWOS 1.2.7 (x86_64 UEFI, C/C++ kernel + Rust UI, network removed)");
+        debug_print("HYWOS 1.2.8 (x86_64 UEFI, C/C++ kernel + Rust UI, e1000 + DHCP/DNS)");
         let _ = version::VERSION;
         hw::firmware_vendor();
         hw::cache_time();
@@ -102,7 +104,17 @@ pub extern "efiapi" fn efi_main(image: Handle, systab: *mut SystemTable) -> Stat
         hw::acpi_probe();
         hw::pci_probe();
         debug_print("[stage] acpi done");
-        debug_print("[net] module removed in 1.2.7");
+        if net::init() {
+            debug_print("[net] e1000 driver bound");
+            netstack::ensure();
+            if netstack::has_lease() {
+                debug_print("[net] DHCP lease acquired");
+            } else {
+                debug_print("[net] DHCP unavailable");
+            }
+        } else {
+            debug_print("[net] e1000 not found");
+        }
         input::init();
         hw::pointer_init();
         let fw_kbd = !(*ST).con_in.is_null();

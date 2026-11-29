@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-//! C/C++ 内核的 Rust FFI 绑定（1.2.7）。
+//! C/C++ 内核的 Rust FFI 绑定（1.2.8）。
 //!
 //! 架构、内存、调度、系统调用、驱动总线与诊断全部在 `kernel/` 中由 C/C++ 实现。
 //! 这里只做薄封装；Rust 侧保留桌面、窗口与应用。所有导出函数使用 `ms_abi`，
@@ -12,10 +12,11 @@ pub const SUB_KERNEL: usize = 0;
 pub const SUB_VIDEO: usize = 1;
 pub const SUB_INPUT: usize = 2;
 pub const SUB_STORAGE: usize = 3;
-pub const SUB_AUDIO: usize = 4;
-pub const SUB_UI: usize = 5;
-pub const SUB_RING3: usize = 6;
-pub const SUB_UPDATES: usize = 7;
+pub const SUB_NETWORK: usize = 4;
+pub const SUB_AUDIO: usize = 5;
+pub const SUB_UI: usize = 6;
+pub const SUB_RING3: usize = 7;
+pub const SUB_UPDATES: usize = 8;
 
 pub const ST_DOWN: u8 = 0;
 pub const ST_DEGRADED: u8 = 1;

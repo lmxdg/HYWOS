@@ -286,23 +286,55 @@ impl Ui {
         (out, n)
     }
 
-    fn tb_group(&self) -> (i32, i32, i32) {
-        (250, 40, 4)
+    fn dock_geom(&self) -> (i32, i32, i32, i32) {
+        let (_, rn) = self.run_slots();
+        let n = TB_APPS.len() as i32 + rn as i32;
+        let iw = 46i32;
+        let gap = 10i32;
+        let pad = 14i32;
+        let w = n * iw + (n - 1).max(0) * gap + pad * 2;
+        let h = 62i32;
+        let x = (self.w() - w) / 2;
+        let y = self.h() - h - 12;
+        (x, y, w, h)
+    }
+
+    fn dock_slot_at(&self, mx: i32, my: i32) -> Option<i32> {
+        let (x, y, w, h) = self.dock_geom();
+        if mx < x || mx >= x + w || my < y || my >= y + h {
+            return None;
+        }
+        let (_, rn) = self.run_slots();
+        let total = TB_APPS.len() as i32 + rn as i32;
+        let iw = 46i32;
+        let gap = 10i32;
+        let pad = 14i32;
+        let rel = mx - (x + pad);
+        if rel < 0 {
+            return None;
+        }
+        let slot = rel / (iw + gap);
+        if rel - slot * (iw + gap) >= iw || slot >= total {
+            return None;
+        }
+        Some(1 + slot)
     }
 
     fn tb_slot_at(&self, mx: i32, my: i32) -> i32 {
-        if my >= TB_H { return -2; }
-        if mx >= self.w() - 8 { return -3; }
-        if mx >= self.w() - 232 && mx < self.w() - 8 { return -4; }
-        if mx >= 4 && mx < 52 { return 0; }
-        let (x0, iw, gap) = self.tb_group();
-        let (_, rn) = self.run_slots();
-        let total = TB_APPS.len() as i32 + rn as i32;
-        if mx < x0 { return -1; }
-        let rel = mx - x0;
-        let slot = rel / (iw + gap);
-        if rel - slot * (iw + gap) >= iw { return -1; }
-        if slot >= 0 && slot < total { 1 + slot } else { -1 }
+        if my >= TB_H {
+            return self.dock_slot_at(mx, my).unwrap_or(-1);
+        }
+        if mx < 150 {
+            return 0;
+        }
+        let sx = self.w() / 2 - 140;
+        if mx >= sx && mx < sx + 280 {
+            return -2;
+        }
+        if mx >= self.w() - 64 {
+            return -4;
+        }
+        -1
     }
 
     fn draw_start_mark(&self, cx: i32, cy: i32, sz: i32) {
@@ -319,40 +351,87 @@ impl Ui {
     }
 
     fn cc_geom(&self) -> (i32, i32, i32, i32) {
-        let pw = 320i32;
-        let ph = 236i32;
-        (self.w() - pw - 12, TB_H + 8, pw, ph)
+        let pw = 360i32;
+        let ph = 330i32;
+        (self.w() - pw - 12, TB_H + 10, pw, ph)
     }
 
     unsafe fn draw_cc(&self) {
         let g = &self.g;
         let (px, py, pw, ph) = self.cc_geom();
-        g.round_rect(px - 4, py - 4, pw + 8, ph + 8, 14, 0x000000, 90);
-        g.round_rect(px, py, pw, ph, 12, rgb(36, 36, 42), 250);
-        g.round_rect_outline(px, py, pw, ph, 12, rgb(255, 255, 255), 34);
-        g.text(px + 18, py + 14, "控制中心", rgb(232, 240, 252), 1);
+        let nic = crate::net::info();
+        let nc = crate::netstack::cfg();
+        g.round_rect(px - 6, py - 6, pw + 12, ph + 12, 18, 0x000000, 90);
+        g.vgrad(px, py, pw, ph, rgb(18, 25, 40), rgb(10, 14, 24));
+        g.round_rect_outline(px, py, pw, ph, 16, rgb(84, 206, 190), 70);
+        g.text(px + 18, py + 14, "控制中心", rgb(236, 244, 255), 1);
+        g.text(px + pw - 106, py + 15, "AURORA 2.0", rgb(84, 206, 190), 1);
+
+        /* 网络卡片 + 重新 DHCP */
+        g.round_rect(px + 16, py + 44, pw - 32, 72, 12, rgb(26, 37, 58), 255);
+        g.round_rect_outline(px + 16, py + 44, pw - 32, 72, 12, rgb(84, 206, 190), 48);
+        let dot = if nic.present && nc.ready { rgb(84, 214, 150) } else if nic.present { rgb(246, 190, 82) } else { rgb(180, 110, 110) };
+        g.circle(px + 34, py + 66, 6, dot, 255);
+        g.text(px + 46, py + 57, if nic.present { "Intel e1000" } else { "未发现 e1000" }, rgb(226, 236, 252), 1);
+        let mut ib = [0u8; 48];
+        let mut il = 0usize;
+        if nc.ready {
+            il = crate::net::fmt_ip(&mut ib, nc.ip);
+        } else {
+            for ch in "等待 DHCP 地址".bytes() { ib[il] = ch; il += 1; }
+        }
+        g.text(px + 34, py + 82, core::str::from_utf8_unchecked(&ib[..il]), rgb(150, 168, 196), 1);
+        let bx = px + pw - 104;
+        g.round_rect(bx, py + 56, 84, 26, 8, if nic.present { rgb(40, 126, 112) } else { rgb(62, 66, 78) }, 255);
+        g.text_center(bx + 42, py + 62, "DHCP", rgb(220, 244, 240), 1);
+
+        /* 状态胶囊 */
+        let tiles = ["网络", "勿扰", "夜间"];
+        let tw = (pw - 48) / 3;
+        let mut i = 0;
+        while i < 3 {
+            let tx = px + 16 + i as i32 * (tw + 8);
+            g.round_rect(tx, py + 126, tw, 40, 10, rgb(24, 33, 52), 255);
+            let on = i == 0 && nic.present;
+            g.circle(tx + 16, py + 146, 4, if on { rgb(84, 214, 150) } else { rgb(92, 102, 122) }, 255);
+            g.text(tx + 28, py + 138, tiles[i as usize], rgb(206, 218, 238), 1);
+            i += 1;
+        }
+
         let mut b = [0u8; 8];
-        g.text(px + 18, py + 52, "亮度", rgb(198, 208, 226), 1);
+        g.text(px + 18, py + 188, "亮度", rgb(192, 204, 224), 1);
         let mut l = hw::num2(&mut b, crate::display::brightness(), 1);
         b[l] = b'%'; l += 1;
-        g.text(px + 120, py + 52, core::str::from_utf8_unchecked(&b[..l]), rgb(150, 168, 196), 1);
-        g.round_rect(px + 210, py + 42, 48, 30, 8, rgb(56, 60, 72), 255);
-        g.text_center(px + 234, py + 49, "-", rgb(238, 244, 252), 1);
-        g.round_rect(px + 264, py + 42, 48, 30, 8, rgb(56, 60, 72), 255);
-        g.text_center(px + 288, py + 49, "+", rgb(238, 244, 252), 1);
-        g.text(px + 18, py + 96, "音量", rgb(198, 208, 226), 1);
+        g.text(px + 76, py + 188, core::str::from_utf8_unchecked(&b[..l]), rgb(140, 160, 188), 1);
+        let tr = px + 112;
+        let tw2 = pw - 132;
+        g.round_rect(tr, py + 192, tw2, 6, 3, rgb(48, 60, 82), 255);
+        let bl = (tw2 as u32 * crate::display::brightness() as u32 / 100) as i32;
+        g.round_rect(tr, py + 192, bl.max(6), 6, 3, rgb(84, 206, 190), 255);
+        g.circle(tr + bl, py + 195, 7, rgb(236, 252, 250), 255);
+
+        g.text(px + 18, py + 228, "音量", rgb(192, 204, 224), 1);
         let mut l2 = hw::num2(&mut b, crate::display::volume(), 1);
         b[l2] = b'%'; l2 += 1;
-        g.text(px + 120, py + 96, core::str::from_utf8_unchecked(&b[..l2]), rgb(150, 168, 196), 1);
-        g.round_rect(px + 210, py + 86, 48, 30, 8, rgb(56, 60, 72), 255);
-        g.text_center(px + 234, py + 93, "-", rgb(238, 244, 252), 1);
-        g.round_rect(px + 264, py + 86, 48, 30, 8, rgb(56, 60, 72), 255);
-        g.text_center(px + 288, py + 93, "+", rgb(238, 244, 252), 1);
-        g.round_rect(px + 20, py + 150, 120, 36, 8, rgb(52, 84, 140), 255);
-        g.text_center(px + 80, py + 159, "重启", rgb(230, 240, 255), 1);
-        g.round_rect(px + 160, py + 150, 140, 36, 8, rgb(140, 54, 54), 255);
-        g.text_center(px + 230, py + 159, "关机", rgb(255, 235, 235), 1);
-        g.text(px + 18, py + 204, "网络：模块已移除", rgb(150, 168, 196), 1);
+        g.text(px + 76, py + 228, core::str::from_utf8_unchecked(&b[..l2]), rgb(140, 160, 188), 1);
+        g.round_rect(tr, py + 232, tw2, 6, 3, rgb(48, 60, 82), 255);
+        let vl = (tw2 as u32 * crate::display::volume() as u32 / 100) as i32;
+        g.round_rect(tr, py + 232, vl.max(6), 6, 3, rgb(140, 130, 255), 255);
+        g.circle(tr + vl, py + 235, 7, rgb(244, 242, 255), 255);
+
+        g.round_rect(px + 18, py + 272, 154, 36, 10, rgb(42, 74, 116), 255);
+        g.text_center(px + 95, py + 281, "重启", rgb(228, 240, 255), 1);
+        g.round_rect(px + 186, py + 272, 156, 36, 10, rgb(128, 52, 60), 255);
+        g.text_center(px + 264, py + 281, "关机", rgb(255, 232, 234), 1);
+        if nc.ready {
+            let mut fb = [0u8; 64];
+            let mut fl = 0usize;
+            for ch in "DNS ".bytes() { fb[fl] = ch; fl += 1; }
+            fl += crate::net::fmt_ip(&mut fb[fl..], nc.dns);
+            g.text(px + 18, py + 312, core::str::from_utf8_unchecked(&fb[..fl]), rgb(120, 140, 166), 1);
+        } else {
+            g.text(px + 18, py + 312, "DHCP / DNS 等待网络", rgb(120, 140, 166), 1);
+        }
     }
 
     unsafe fn cc_click(&mut self) -> bool {
@@ -362,22 +441,29 @@ impl Ui {
         if mx < px || mx >= px + pw || my < py || my >= py + ph {
             return false;
         }
-        if my > py + 42 && my < py + 72 {
-            if mx > px + 210 && mx < px + 258 {
-                crate::display::set_brightness(crate::display::brightness().saturating_sub(10));
-            } else if mx > px + 264 && mx < px + 312 {
-                crate::display::set_brightness((crate::display::brightness() + 10).min(100));
+        let nic = crate::net::info();
+        if mx >= px + pw - 110 && mx < px + pw - 16 && my >= py + 52 && my < py + 88 {
+            if nic.present {
+                crate::netstack::dhcp();
             }
-        } else if my > py + 86 && my < py + 116 {
-            if mx > px + 210 && mx < px + 258 {
-                crate::display::set_volume(crate::display::volume().saturating_sub(10));
-            } else if mx > px + 264 && mx < px + 312 {
-                crate::display::set_volume((crate::display::volume() + 10).min(100));
-            }
-        } else if my > py + 150 && my < py + 186 {
-            if mx > px + 20 && mx < px + 140 {
+            return true;
+        }
+        let tr = px + 112;
+        let tw2 = pw - 132;
+        if my >= py + 184 && my < py + 206 && mx >= tr && mx < tr + tw2 {
+            let v = ((mx - tr) * 100 / tw2).clamp(0, 100) as u32;
+            crate::display::set_brightness(v);
+            return true;
+        }
+        if my >= py + 224 && my < py + 246 && mx >= tr && mx < tr + tw2 {
+            let v = ((mx - tr) * 100 / tw2).clamp(0, 100) as u32;
+            crate::display::set_volume(v);
+            return true;
+        }
+        if my >= py + 268 && my < py + 312 {
+            if mx >= px + 18 && mx < px + 172 {
                 crate::power::reboot();
-            } else if mx > px + 160 && mx < px + 300 {
+            } else if mx >= px + 186 && mx < px + 342 {
                 crate::power::shutdown();
             }
         }
@@ -387,64 +473,45 @@ impl Ui {
     unsafe fn draw_taskbar(&self) {
         let g = &self.g;
         let w = self.w();
-        let y0 = 0;
-        g.rect(0, y0, w, TB_H, rgb(28, 28, 32), 246);
-        g.rect(0, y0 + TB_H - 1, w, 1, rgb(255, 255, 255), 34);
-        let cy = y0 + TB_H / 2;
+        let cy = TB_H / 2;
+        g.vgrad(0, 0, w, TB_H, rgb(9, 14, 25), rgb(17, 25, 42));
+        g.rect(0, TB_H - 1, w, 1, rgb(84, 206, 190), 55);
+        g.rect(0, 0, w, 1, rgb(255, 255, 255), 22);
+
+        /* 品牌 / 启动器 */
         if self.hover == 0 {
-            g.round_rect(4, y0 + 4, 44, TB_H - 8, 4, rgb(255, 255, 255), 28);
+            g.round_rect(8, 4, 138, TB_H - 8, 12, rgb(84, 206, 190), 26);
         }
-        self.draw_start_mark(26, cy, 24);
-        g.round_rect(58, y0 + 6, 180, TB_H - 12, 4, rgb(45, 45, 50), 255);
-        g.ring(74, cy, 6, 1, rgb(170, 180, 196), 220);
-        g.line(78, cy + 4, 82, cy + 8, rgb(170, 180, 196), 220);
-        g.text(88, cy - 7, "搜索", rgb(150, 160, 178), 1);
+        self.draw_start_mark(28, cy, 26);
+        g.text(46, 7, "HYWOS", rgb(236, 244, 255), 1);
+        g.text(46, 24, "1.2.8 · AURORA", rgb(84, 206, 190), 1);
 
-        let (x0, iw, gap) = self.tb_group();
-        let (runs, rn) = self.run_slots();
-        let wins = &*core::ptr::addr_of!(WINS);
-        let total = TB_APPS.len() as i32 + rn as i32;
-        let mut i = 0;
-        while i < total {
-            let slot = 1 + i;
-            let x = x0 + i * (iw + gap);
-            if self.hover == slot {
-                g.round_rect(x, y0 + 4, iw, TB_H - 8, 4, rgb(255, 255, 255), 28);
-            }
-            let ix = x + (iw - 32) / 2;
-            let iy = cy - 16;
-            let mut run_win = usize::MAX;
-            let id = if i < TB_APPS.len() as i32 {
-                let id = TB_APPS[i as usize];
-                let mut k = 0;
-                while k < 3 {
-                    if wins[k].open && wins[k].id == id { run_win = k; }
-                    k += 1;
-                }
-                id
-            } else {
-                let idx = runs[(i - TB_APPS.len() as i32) as usize] as usize;
-                run_win = idx;
-                if idx < 3 { wins[idx].id } else { AppId::Terminal }
-            };
-            g.blit_rgba(ix, iy, 32, 32, icon(id), 64, 64);
-            if run_win != usize::MAX && wins[run_win].open {
-                let focused = FOCUS == run_win && !wins[run_win].min;
-                g.round_rect(x + iw / 2 - 7, y0 + TB_H - 5, 14, 3, 0, rgb(96, 186, 255), if focused { 255 } else { 130 });
-            }
-            i += 1;
+        /* 全局搜索 */
+        let sx = w / 2 - 140;
+        let sy = 8;
+        if self.hover == -2 {
+            g.round_rect(sx - 2, sy - 2, 284, 32, 16, rgb(84, 206, 190), 45);
         }
+        g.round_rect(sx, sy, 280, 28, 14, rgb(24, 33, 52), 255);
+        g.round_rect_outline(sx, sy, 280, 28, 14, rgb(255, 255, 255), 28);
+        g.ring(sx + 20, cy, 6, 1, rgb(148, 164, 188), 220);
+        g.line(sx + 24, cy + 4, sx + 28, cy + 8, rgb(148, 164, 188), 220);
+        g.text(sx + 38, cy - 7, "搜索应用与命令", rgb(138, 152, 174), 1);
 
-        let ncol = rgb(150, 130, 140);
-        g.ring(w - 190, cy, 8, 2, ncol, 220);
-        g.line(w - 184, cy - 4, w - 176, cy - 4, ncol, 220);
-        g.line(w - 184, cy, w - 177, cy, ncol, 220);
-        g.line(w - 184, cy + 4, w - 178, cy + 4, ncol, 220);
-        g.line(w - 191, cy + 7, w - 181, cy - 7, rgb(214, 150, 150), 230);
-
-        g.round_rect(w - 166, cy - 6, 6, 12, 1, rgb(210, 220, 236), 220);
-        g.tri(w - 159, cy - 4, w - 159, cy + 4, w - 153, cy + 7, rgb(210, 220, 236), 220);
-        g.tri(w - 152, cy + 7, w - 146, cy + 7, w - 149, cy + 1, rgb(210, 220, 236), 220);
+        /* 网络 / 时钟 / 电池 / 控制中心 */
+        let nic = crate::net::info();
+        let nc = crate::netstack::cfg();
+        let ncol = if nic.present && nc.ready { rgb(84, 214, 150) } else if nic.present { rgb(246, 190, 82) } else { rgb(190, 110, 116) };
+        g.circle(w - 330, cy, 4, ncol, 255);
+        g.text(w - 320, 7, if nic.present { "e1000" } else { "无网络" }, rgb(210, 222, 240), 1);
+        let mut nb = [0u8; 32];
+        let mut nl = 0usize;
+        if nc.ready {
+            nl = crate::net::fmt_ip(&mut nb, nc.ip);
+        } else {
+            for ch in "未连接".bytes() { nb[nl] = ch; nl += 1; }
+        }
+        g.text(w - 320, 24, core::str::from_utf8_unchecked(&nb[..nl]), rgb(126, 142, 166), 1);
 
         let mut tb = [0u8; 8];
         let mut d2 = [0u8; 8];
@@ -461,48 +528,87 @@ impl Ui {
                     dl += hw::num2(&mut d2[dl..], t.day as u32, 2);
                 }
             }
-            _ => {
-                for ch in b"--:--".iter() { tb[tl] = *ch; tl += 1; }
-            }
+            _ => { for ch in b"--:--".iter() { tb[tl] = *ch; tl += 1; } }
         }
-        // 控制中心入口图标
-        let ccx = w - 218;
-        if self.hover == -4 {
-            g.round_rect(ccx - 6, y0 + 4, 34, TB_H - 8, 6, rgb(255, 255, 255), 26);
-        }
-        g.round_rect(ccx, cy - 6, 18, 3, 1, rgb(190, 200, 218), 220);
-        g.circle(ccx + 5, cy - 5, 3, rgb(120, 190, 255), 240);
-        g.round_rect(ccx, cy, 18, 3, 1, rgb(190, 200, 218), 220);
-        g.circle(ccx + 13, cy + 1, 3, rgb(120, 190, 255), 240);
-        g.round_rect(ccx, cy + 6, 18, 3, 1, rgb(190, 200, 218), 220);
-        g.circle(ccx + 8, cy + 7, 3, rgb(120, 190, 255), 240);
-        g.text(w - 132, y0 + 7, core::str::from_utf8_unchecked(&tb[..tl]), rgb(236, 244, 255), 1);
+        g.text(w - 196, 7, core::str::from_utf8_unchecked(&tb[..tl]), rgb(236, 244, 255), 1);
         if dl > 0 {
-            g.text(w - 132, y0 + 24, core::str::from_utf8_unchecked(&d2[..dl]), rgb(170, 182, 200), 1);
+            g.text(w - 196, 24, core::str::from_utf8_unchecked(&d2[..dl]), rgb(140, 154, 176), 1);
         }
-        g.round_rect(w - 64, cy - 5, 18, 10, 3, rgb(150, 160, 180), 200);
-        g.rect(w - 45, cy - 2, 2, 4, rgb(150, 160, 180), 200);
-        g.rect(w - 62, cy - 4, 12, 8, rgb(110, 220, 150), 240);
-        g.rect(w - 8, y0 + 6, 1, TB_H - 12, rgb(255, 255, 255), 26);
+
+        g.round_rect(w - 366, cy - 5, 18, 10, 3, rgb(134, 146, 164), 200);
+        g.rect(w - 347, cy - 2, 2, 4, rgb(134, 146, 164), 200);
+        g.rect(w - 364, cy - 4, 12, 8, rgb(84, 214, 150), 240);
+
+        if self.hover == -4 {
+            g.round_rect(w - 60, 6, 48, TB_H - 12, 12, rgb(84, 206, 190), 30);
+        }
+        let ccx = w - 44;
+        g.round_rect(ccx, cy - 7, 20, 3, 1, rgb(202, 214, 232), 230);
+        g.circle(ccx + 6, cy - 6, 3, rgb(84, 206, 190), 255);
+        g.round_rect(ccx, cy, 20, 3, 1, rgb(202, 214, 232), 230);
+        g.circle(ccx + 15, cy + 1, 3, rgb(84, 206, 190), 255);
+        g.round_rect(ccx, cy + 7, 20, 3, 1, rgb(202, 214, 232), 230);
+        g.circle(ccx + 9, cy + 8, 3, rgb(84, 206, 190), 255);
 
         let msg = &*core::ptr::addr_of!(SHOT_MSG);
         let ml = SHOT_MSG_LEN;
         if ml > 0 {
-            g.text(w - 330, y0 + 15, core::str::from_utf8_unchecked(&msg[..ml]), rgb(140, 230, 170), 1);
+            g.text(w / 2 + 160, 15, core::str::from_utf8_unchecked(&msg[..ml]), rgb(140, 230, 190), 1);
         }
-        if self.hover >= 0 && self.hover <= total {
-            let label = if self.hover == 0 {
-                "开始"
-            } else if self.hover <= TB_APPS.len() as i32 {
-                TB_APPS[(self.hover - 1) as usize].name()
+    }
+
+    unsafe fn draw_dock(&self) {
+        let g = &self.g;
+        let (dx, dy, dw, dh) = self.dock_geom();
+        let (runs, rn) = self.run_slots();
+        let wins = &*core::ptr::addr_of!(WINS);
+        let total = TB_APPS.len() as i32 + rn as i32;
+        g.round_rect(dx - 4, dy + 4, dw + 8, dh + 4, 18, 0x000000, 70);
+        g.vgrad(dx, dy, dw, dh, rgb(24, 33, 52), rgb(14, 20, 34));
+        g.round_rect_outline(dx, dy, dw, dh, 16, rgb(255, 255, 255), 30);
+        g.rect(dx + dw / 2 - 30, dy + 1, 60, 1, rgb(84, 206, 190), 130);
+
+        let iw = 46i32;
+        let gap = 10i32;
+        let pad = 14i32;
+        let mut i = 0;
+        while i < total {
+            let slot = 1 + i;
+            let bx = dx + pad + i * (iw + gap);
+            let lift = if self.hover == slot { 5 } else { 0 };
+            let by = dy + 8 - lift;
+            let mut run_win = usize::MAX;
+            let id = if i < TB_APPS.len() as i32 {
+                let id = TB_APPS[i as usize];
+                let mut k = 0;
+                while k < 3 {
+                    if wins[k].open && wins[k].id == id { run_win = k; }
+                    k += 1;
+                }
+                id
             } else {
-                "窗口"
+                let idx = runs[(i - TB_APPS.len() as i32) as usize] as usize;
+                run_win = idx;
+                if idx < 3 { wins[idx].id } else { AppId::Terminal }
             };
-            let lw = text_width(label, 1) + 22;
-            let cx = if self.hover == 0 { 26 } else { x0 + (self.hover - 1) * (iw + gap) + iw / 2 };
-            let lx = cx - lw / 2;
-            g.round_rect(lx, y0 + TB_H + 6, lw, 24, 4, rgb(48, 48, 54), 240);
-            g.text_center(lx + lw / 2, y0 + TB_H + 11, label, rgb(238, 244, 252), 1);
+            if self.hover == slot {
+                g.round_rect(bx - 4, by - 4, iw + 8, iw + 8, 14, rgb(84, 206, 190), 34);
+            }
+            g.blit_rgba(bx, by, iw, iw, icon(id), 64, 64);
+            if run_win != usize::MAX && wins[run_win].open {
+                let focused = FOCUS == run_win && !wins[run_win].min;
+                g.circle(bx + iw / 2, dy + dh - 7, if focused { 3 } else { 2 }, rgb(84, 206, 190), if focused { 255 } else { 150 });
+            }
+            i += 1;
+        }
+        if self.hover >= 1 && self.hover <= total {
+            let idx = (self.hover - 1) as usize;
+            let label = if idx < TB_APPS.len() { TB_APPS[idx].name() } else { "窗口" };
+            let lw = text_width(label, 1) + 24;
+            let cx = dx + pad + idx as i32 * (iw + gap) + iw / 2;
+            g.round_rect(cx - lw / 2, dy - 30, lw, 24, 8, rgb(20, 28, 44), 245);
+            g.round_rect_outline(cx - lw / 2, dy - 30, lw, 24, 8, rgb(84, 206, 190), 50);
+            g.text_center(cx, dy - 25, label, rgb(226, 238, 252), 1);
         }
     }
 
@@ -578,10 +684,10 @@ impl Ui {
     }
 
     fn start_geom(&self) -> (i32, i32, i32, i32) {
-        let pw = 600i32;
-        let ph = 560i32;
+        let pw = 700i32;
+        let ph = 620i32;
         let px = (self.w() - pw) / 2;
-        let mut py = TB_H + 8;
+        let mut py = TB_H + 10;
         if py + ph > self.h() - 8 { py = self.h() - ph - 8; }
         if py < TB_H + 4 { py = TB_H + 4; }
         (px, py, pw, ph)
@@ -590,77 +696,97 @@ impl Ui {
     unsafe fn draw_start(&self) {
         let g = &self.g;
         let (px, py, pw, ph) = self.start_geom();
-        g.round_rect(px - 6, py - 6, pw + 12, ph + 12, 16, 0x000000, 60);
-        g.round_rect(px, py, pw, ph, 12, rgb(40, 40, 45), 250);
-        g.round_rect_outline(px, py, pw, ph, 12, rgb(255, 255, 255), 36);
-        g.round_rect(px + 40, py + 22, pw - 80, 34, 17, rgb(52, 52, 58), 255);
-        g.ring(px + 62, py + 39, 7, 2, rgb(180, 190, 210), 220);
-        g.line(px + 68, py + 45, px + 74, py + 51, rgb(180, 190, 210), 220);
+        g.rect(0, TB_H, self.w(), self.h() - TB_H, rgb(3, 7, 15), 120);
+        g.round_rect(px - 8, py - 8, pw + 16, ph + 16, 24, 0x000000, 80);
+        g.vgrad(px, py, pw, ph, rgb(20, 28, 46), rgb(10, 15, 26));
+        g.round_rect_outline(px, py, pw, ph, 20, rgb(84, 206, 190), 70);
+        g.rect(px + 40, py + 1, pw - 80, 1, rgb(84, 206, 190), 150);
+        g.text(px + 34, py + 22, "应用启动器", rgb(236, 246, 255), 2);
+        g.text(px + pw - 152, py + 28, "AURORA 2.0", rgb(84, 206, 190), 1);
+        g.text(px + 36, py + 62, "所有应用", rgb(196, 210, 232), 1);
+        let (apps, n) = self.filtered();
+        let mut cb = [0u8; 24];
+        let mut cl = 0usize;
+        cl += hw::num2(&mut cb[cl..], n as u32, 1);
+        for ch in " 个应用".bytes() { cb[cl] = ch; cl += 1; }
+        g.text(px + 120, py + 62, core::str::from_utf8_unchecked(&cb[..cl]), rgb(116, 134, 160), 1);
+
+        let sx = px + 34;
+        let sy = py + 84;
+        g.round_rect(sx, sy, pw - 68, 38, 19, rgb(28, 40, 62), 255);
+        g.round_rect_outline(sx, sy, pw - 68, 38, 19, rgb(255, 255, 255), 26);
+        g.ring(sx + 22, sy + 19, 7, 2, rgb(150, 170, 196), 220);
+        g.line(sx + 28, sy + 25, sx + 34, sy + 31, rgb(150, 170, 196), 220);
         if self.search_len > 0 {
             let q = core::str::from_utf8_unchecked(&self.search[..self.search_len]);
-            g.text(px + 84, py + 32, q, rgb(238, 244, 252), 1);
+            g.text(sx + 46, sy + 10, q, rgb(240, 246, 255), 1);
             if (self.frame / 18) % 2 == 0 {
-                g.rect(px + 84 + text_width(q, 1), py + 32, 6, 15, rgb(120, 190, 255), 220);
+                g.rect(sx + 46 + text_width(q, 1), sy + 10, 6, 16, rgb(84, 206, 190), 220);
             }
         } else {
-            g.text(px + 84, py + 32, "搜索应用", rgb(160, 170, 188), 1);
+            g.text(sx + 46, sy + 10, "搜索应用、文件与命令", rgb(140, 156, 180), 1);
         }
-        g.text(px + 40, py + 70, "固定", rgb(196, 204, 218), 1);
-        let (apps, n) = self.filtered();
-        let cols = 6i32;
-        let cw = 96i32;
+
+        let cols = 5i32;
+        let cw = 128i32;
         let chh = 92i32;
-        let gx = px + 30;
-        let gy = py + 96;
+        let gx = px + 34;
+        let gy = py + 134;
         let mut i = 0;
         while i < n {
-            let col = (i as i32 % cols) as i32;
-            let row = (i as i32 / cols) as i32;
+            let col = i as i32 % cols;
+            let row = i as i32 / cols;
             let cx = gx + col * cw;
             let cy = gy + row * chh;
-            if self.hover == 100 + i as i32 {
-                g.round_rect(cx - 2, cy - 6, cw - 6, chh - 8, 8, rgb(255, 255, 255), 26);
+            let hov = self.hover == 100 + i as i32;
+            if hov {
+                g.round_rect(cx - 4, cy - 6, cw - 8, 90, 14, rgb(84, 206, 190), 24);
+                g.round_rect_outline(cx - 4, cy - 6, cw - 8, 90, 14, rgb(84, 206, 190), 92);
             }
-            g.blit_rgba(cx + 22, cy, 52, 52, icon(apps[i]), 64, 64);
+            g.blit_rgba(cx + 36, cy, 48, 48, icon(apps[i]), 64, 64);
             let nw = text_width(apps[i].name(), 1);
-            g.text_a(cx + 48 - nw / 2, cy + 58, apps[i].name(), rgb(232, 238, 248), 1, 235);
+            g.text_a(cx + 60 - nw / 2, cy + 56, apps[i].name(), if hov { rgb(240, 250, 255) } else { rgb(210, 222, 240) }, 1, 235);
             i += 1;
         }
         if n == 0 {
-            g.text_center(px + pw / 2, py + 210, "没有匹配的应用", rgb(200, 210, 228), 1);
+            g.text_center(px + pw / 2, py + 250, "没有匹配的应用", rgb(210, 222, 240), 1);
         }
-        let by = py + ph - 48;
-        g.circle(px + 46, by + 18, 15, rgb(84, 148, 226), 255);
-        g.text(px + 44, by + 12, "U", rgb(255, 255, 255), 1);
-        g.text(px + 70, by + 10, "user", rgb(236, 242, 252), 1);
-        g.text(px + 70, by + 25, "HYWOS 桌面", rgb(160, 170, 188), 1);
-        let sx = px + pw - 92;
-        if self.hover == 200 { g.round_rect(sx - 6, by + 4, 34, 28, 6, rgb(255, 255, 255), 26); }
-        g.ring(sx + 11, by + 18, 8, 2, rgb(214, 222, 236), 230);
-        g.circle(sx + 11, by + 18, 3, rgb(214, 222, 236), 230);
-        let px2 = px + pw - 46;
-        if self.hover == 201 { g.round_rect(px2 - 6, by + 4, 34, 28, 6, rgb(255, 255, 255), 26); }
-        g.round_rect(px2 + 2, by + 10, 16, 14, 2, rgb(214, 222, 236), 230);
-        g.rect(px2 + 8, by + 7, 4, 3, rgb(214, 222, 236), 230);
-        g.text_center(px + pw / 2, py + ph - 4, "HYWOS 1.2.7", rgb(120, 130, 148), 1);
+
+        let by = py + ph - 54;
+        g.rect(px + 34, by - 14, pw - 68, 1, rgb(255, 255, 255), 22);
+        g.circle(px + 48, by + 18, 16, rgb(44, 114, 142), 255);
+        g.text(px + 46, by + 11, "U", rgb(220, 248, 244), 1);
+        g.text(px + 74, by + 9, "user", rgb(232, 242, 255), 1);
+        g.text(px + 74, by + 26, "HYWOS · Aurora 2.0", rgb(132, 152, 178), 1);
+        let sx2 = px + pw - 92;
+        if self.hover == 200 { g.round_rect(sx2 - 8, by + 2, 40, 32, 10, rgb(84, 206, 190), 34); }
+        g.circle(sx2 + 11, by + 18, 9, rgb(84, 206, 190), 210);
+        g.circle(sx2 + 11, by + 18, 4, rgb(12, 20, 32), 255);
+        let cx2 = px + pw - 46;
+        if self.hover == 201 { g.round_rect(cx2 - 8, by + 2, 40, 32, 10, rgb(84, 206, 190), 34); }
+        g.line(cx2 + 2, by + 10, cx2 + 18, by + 26, rgb(196, 214, 236), 230);
+        g.line(cx2 + 18, by + 10, cx2 + 2, by + 26, rgb(196, 214, 236), 230);
+        g.text_center(px + pw / 2, py + ph - 18, "HYWOS 1.2.8", rgb(104, 122, 148), 1);
     }
 
     unsafe fn draw_desk_icons(&self) {
         let g = &self.g;
         let mut i = 0;
         while i < DESK_ICONS.len() {
-            let x = 22;
-            let y = TB_H + 14 + i as i32 * 96;
+            let x = 18;
+            let y = TB_H + 18 + i as i32 * 96;
+            let tw = 74i32;
+            let th = 88i32;
             if self.desk_sel == i as i32 {
-                g.round_rect(x - 8, y - 8, 64, 92, 6, rgb(96, 156, 226), 60);
-                g.round_rect_outline(x - 8, y - 8, 64, 92, 6, rgb(140, 190, 246), 140);
+                g.round_rect(x - 4, y - 6, tw + 8, th + 8, 16, rgb(84, 206, 190), 24);
+                g.round_rect_outline(x - 4, y - 6, tw + 8, th + 8, 16, rgb(84, 206, 190), 110);
             }
-            g.blit_rgba(x, y, 48, 48, icon(DESK_ICONS[i]), 64, 64);
+            g.round_rect(x, y, tw, th, 14, rgb(15, 22, 37), 140);
+            g.round_rect_outline(x, y, tw, th, 14, rgb(255, 255, 255), 26);
+            g.blit_rgba(x + 16, y + 8, 42, 42, icon(DESK_ICONS[i]), 64, 64);
             let nm = DESK_ICONS[i].name();
             let nw = text_width(nm, 1);
-            let lx = x + 24 - nw / 2;
-            g.round_rect(lx - 3, y + 52, nw + 6, 18, 4, 0x000000, 90);
-            g.text(lx, y + 55, nm, rgb(240, 246, 255), 1);
+            g.text_a(x + tw / 2 - nw / 2, y + 60, nm, rgb(232, 242, 255), 1, 238);
             i += 1;
         }
     }
@@ -668,9 +794,11 @@ impl Ui {
     fn desk_icon_at(&self, mx: i32, my: i32) -> Option<usize> {
         let mut i = 0usize;
         while i < DESK_ICONS.len() {
-            let x = 22 - 8;
-            let y = TB_H + 14 + i as i32 * 96 - 8;
-            if mx >= x && mx < x + 64 && my >= y && my < y + 92 { return Some(i); }
+            let x = 18 - 4;
+            let y = TB_H + 18 + i as i32 * 96 - 6;
+            if mx >= x && mx < x + 82 && my >= y && my < y + 100 {
+                return Some(i);
+            }
             i += 1;
         }
         None
@@ -678,69 +806,74 @@ impl Ui {
 
     unsafe fn click_taskbar(&mut self, action: &mut AppAction) {
         let slot = self.tb_slot_at(self.input.x, self.input.y);
-        if slot == -3 {
-            let wins = &mut *core::ptr::addr_of_mut!(WINS);
-            let (runs, rn) = self.run_slots();
-            let mut any = false;
-            let mut k = 0;
-            while k < rn {
-                let i = runs[k] as usize;
-                if wins[i].open && !wins[i].min { any = true; }
-                k += 1;
-            }
-            let mut k2 = 0;
-            while k2 < rn {
-                let i = runs[k2] as usize;
-                wins[i].min = any;
-                k2 += 1;
-            }
-            self.all_min = any;
-            if any {
-                let mut last = usize::MAX;
-                let mut k3 = 0;
-                while k3 < 3 {
-                    if wins[k3].open && !wins[k3].min { last = k3; }
-                    k3 += 1;
-                }
-                FOCUS = if last != usize::MAX { last } else { 0 };
-            }
-        } else if slot == -4 {
+        if slot == -4 {
             self.control_center = !self.control_center;
             if self.control_center {
                 self.launchpad = false;
                 self.menu = false;
             }
+        } else if slot == -2 {
+            self.launchpad = true;
+            self.lp_t = 16;
+            self.search_len = 0;
+            self.menu = false;
+            self.control_center = false;
         } else if slot == 0 {
             self.launchpad = !self.launchpad;
             self.lp_t = 0;
             self.search_len = 0;
             self.menu = false;
-        } else if slot >= 1 && slot <= TB_APPS.len() as i32 {
-            self.open_app(TB_APPS[(slot - 1) as usize]);
-        } else if slot >= 7 {
-            let (runs, rn) = self.run_slots();
-            let si = (slot - 7) as usize;
-            if si < rn {
-                let idx = runs[si] as usize;
-                let wins = &mut *core::ptr::addr_of_mut!(WINS);
-                if wins[idx].open {
-                    if !wins[idx].min && FOCUS == idx {
-                        wins[idx].min = true;
-                        let mut last = usize::MAX;
-                        let mut k = 0;
-                        while k < 3 {
-                            if wins[k].open && !wins[k].min { last = k; }
-                            k += 1;
-                        }
-                        FOCUS = if last != usize::MAX { last } else { 0 };
-                    } else {
-                        wins[idx].min = false;
-                        FOCUS = idx;
-                    }
-                }
-            }
+            self.control_center = false;
         }
         let _ = action;
+    }
+
+    unsafe fn click_dock(&mut self, slot: i32) {
+        let idx = (slot - 1) as usize;
+        let (runs, rn) = self.run_slots();
+        let wins = &mut *core::ptr::addr_of_mut!(WINS);
+        let mut target = usize::MAX;
+        if idx < TB_APPS.len() {
+            let id = TB_APPS[idx];
+            let mut k = 0;
+            while k < 3 {
+                if wins[k].open && wins[k].id == id {
+                    target = k;
+                }
+                k += 1;
+            }
+            if target == usize::MAX {
+                self.open_app(id);
+                return;
+            }
+        } else {
+            let ri = idx - TB_APPS.len();
+            if ri >= rn {
+                return;
+            }
+            target = runs[ri] as usize;
+            if target >= 3 || !wins[target].open {
+                return;
+            }
+        }
+        if !wins[target].min && FOCUS == target {
+            wins[target].min = true;
+            let mut last = usize::MAX;
+            let mut k = 0;
+            while k < 3 {
+                if wins[k].open && !wins[k].min {
+                    last = k;
+                }
+                k += 1;
+            }
+            FOCUS = if last != usize::MAX { last } else { 0 };
+        } else {
+            wins[target].min = false;
+            FOCUS = target;
+        }
+        self.launchpad = false;
+        self.lp_t = 0;
+        self.search_len = 0;
     }
 
     unsafe fn open_app(&mut self, id: AppId) {
@@ -901,14 +1034,14 @@ impl Ui {
                     if self.input.x > px + pw - 46 && self.input.x < px + pw - 12 { self.hover = 201; }
                 } else {
                     let (_, n) = self.filtered();
-                    let gx = px + 30;
-                    let gy = py + 96;
+                    let gx = px + 34;
+                    let gy = py + 134;
                     let mut i = 0;
                     while i < n {
-                        let cx = gx + (i as i32 % 6) * 96;
-                        let cy = gy + (i as i32 / 6) * 92;
-                        if self.input.x >= cx - 2 && self.input.x < cx + 90
-                            && self.input.y >= cy - 6 && self.input.y < cy + 84
+                        let cx = gx + (i as i32 % 5) * 128;
+                        let cy = gy + (i as i32 / 5) * 92;
+                        if self.input.x >= cx - 4 && self.input.x < cx + 124
+                            && self.input.y >= cy - 6 && self.input.y < cy + 90
                         {
                             self.hover = 100 + i as i32;
                         }
@@ -917,16 +1050,15 @@ impl Ui {
                 }
             }
             if self.input.clicked {
-                if self.control_center {
-                    if !self.cc_click() && self.tb_slot_at(self.input.x, self.input.y) != -4 {
-                        self.control_center = false;
-                    }
-                }
                 if self.input.y < TB_H {
+                    let slot = self.tb_slot_at(self.input.x, self.input.y);
                     self.launchpad = false;
                     self.lp_t = 0;
                     self.search_len = 0;
-                    self.click_taskbar(&mut action);
+                    if slot == -4 {
+                        self.control_center = true;
+                        self.menu = false;
+                    }
                 } else if self.hover == 200 {
                     self.open_app(AppId::Settings);
                 } else if self.hover == 201 {
@@ -998,6 +1130,8 @@ impl Ui {
                     // 控制中心按钮已消费本次点击
                 } else if self.input.y < TB_H {
                     self.click_taskbar(&mut action);
+                } else if let Some(slot) = self.dock_slot_at(self.input.x, self.input.y) {
+                    self.click_dock(slot);
                 } else if let Some(di) = self.desk_icon_at(self.input.x, self.input.y) {
                     self.desk_sel = di as i32;
                     if self.last_click_idx == di as i32 && self.frame.saturating_sub(self.last_click_frame) < 36 {
@@ -1014,11 +1148,9 @@ impl Ui {
                     let wy = wins[idx].y;
                     let ww = wins[idx].w;
                     if self.input.y < wy + apps::HEADER_H {
-                        if self.input.x > wx + ww - 44 && self.input.x < wx + ww - 16 {
+                        if self.input.x > wx + 10 && self.input.x < wx + 34 {
                             action = AppAction::Close;
-                        } else if self.input.x > wx + ww - 70 && self.input.x < wx + ww - 42 {
-                            self.toggle_max(idx);
-                        } else if self.input.x > wx + ww - 96 && self.input.x < wx + ww - 68 {
+                        } else if self.input.x > wx + 34 && self.input.x < wx + 58 {
                             wins[idx].min = true;
                             let mut last = usize::MAX;
                             let mut k = 0;
@@ -1027,6 +1159,8 @@ impl Ui {
                                 k += 1;
                             }
                             FOCUS = if last != usize::MAX { last } else { 0 };
+                        } else if self.input.x > wx + 58 && self.input.x < wx + 82 {
+                            self.toggle_max(idx);
                         } else {
                             self.drag = idx as i32;
                             self.drag_dx = self.input.x - wx;
@@ -1076,10 +1210,17 @@ impl Ui {
                 }
                 self.egg_seq_pos = if scan == seq[0] { 1 } else { 0 };
             }
-            if scan == 0x5b {
+            if scan == 0x5b || scan == 0x3b {
                 self.launchpad = !self.launchpad;
                 self.lp_t = 0;
                 self.search_len = 0;
+                self.menu = false;
+                self.control_center = false;
+                continue;
+            }
+            if scan == 0x3d || scan == 0x0d {
+                self.control_center = !self.control_center;
+                self.launchpad = false;
                 self.menu = false;
                 continue;
             }
@@ -1154,7 +1295,7 @@ impl Ui {
                 continue;
             }
             if self.launchpad {
-                if scan == 0x01 || (scan == 0x17 && ch == 0) {
+                if scan == 0x01 || ch == 27 || (scan == 0x17 && ch == 0) {
                     self.launchpad = false;
                     self.lp_t = 0;
                     self.search_len = 0;
@@ -1241,6 +1382,7 @@ impl Ui {
             i += 1;
         }
         if focus < 3 { self.draw_window(focus, true); }
+        self.draw_dock();
         self.draw_taskbar();
 if self.control_center { self.draw_cc(); }
         if self.menu {
@@ -1427,71 +1569,98 @@ fn wall_paint(g: &Gfx, idx: usize) {
     let w = g.w as i32;
     let h = g.h as i32;
     match idx % 5 {
-        1 => {
-            g.vgrad(0, 0, w, h, rgb(8, 40, 48), rgb(30, 10, 46));
-            let mut i = 0;
-            while i < 4 {
-                let y0 = h / 5 + i * 54;
-                let mut x = 0;
+        0 => {
+            /* Aurora：极光带 + 深空地平线 */
+            g.vgrad(0, 0, w, h, rgb(4, 9, 20), rgb(22, 12, 44));
+            g.circle(w * 3 / 4, h * 2 / 3, 190, rgb(30, 118, 128), 20);
+            g.circle(w * 3 / 4, h * 2 / 3, 130, rgb(52, 168, 168), 16);
+            let mut band = 0;
+            while band < 5 {
+                let base = h / 4 + band * 34;
+                let mut x = -220;
                 while x < w {
-                    g.line(x, y0 + (x / 60 % 2) * 8, x + 60, y0 + 8, rgb(70, 220, 170), (55 - i * 10) as u8);
-                    x += 60;
+                    let wave = (x / 70 % 3) * 12 - 12;
+                    let col = if band % 2 == 0 { rgb(72, 224, 190) } else { rgb(142, 120, 255) };
+                    g.line(x, base + wave, x + 190, base - 26 + wave, col, (72 - band * 6) as u8);
+                    g.line(x + 18, base + wave + 8, x + 208, base - 18 + wave, col, (44 - band * 4) as u8);
+                    x += 190;
                 }
-                i += 1;
+                band += 1;
             }
-            stars(g, 40);
+            g.rect(0, h * 5 / 6, w, h / 6, rgb(6, 10, 22), 120);
+            stars(g, 90);
+            let tw = text_width("HYWOS", 7);
+            g.text_a(w / 2 - tw / 2, h / 2 - 54, "HYWOS", rgb(150, 224, 226), 7, 16);
+            let sw = text_width("AURORA 2.0", 2);
+            g.text_a(w / 2 - sw / 2, h / 2 + 38, "AURORA 2.0", rgb(148, 140, 220), 2, 26);
+        }
+        1 => {
+            /* Nebula：星云 */
+            g.vgrad(0, 0, w, h, rgb(10, 6, 24), rgb(52, 18, 66));
+            g.circle(w / 4, h / 3, 260, rgb(120, 64, 190), 22);
+            g.circle(w / 3, h / 2, 190, rgb(210, 80, 170), 18);
+            g.circle(w * 3 / 4, h * 2 / 3, 230, rgb(70, 80, 210), 18);
+            stars(g, 140);
+            let tw = text_width("NEBULA", 4);
+            g.text_a(w / 2 - tw / 2, h - 150, "NEBULA", rgb(220, 190, 255), 4, 38);
         }
         2 => {
-            g.vgrad(0, 0, w, h, rgb(24, 46, 86), rgb(96, 140, 184));
-            g.circle(w * 3 / 4, h / 4, 46, rgb(244, 246, 230), 210);
+            /* Glacier：冰川切面 */
+            g.vgrad(0, 0, w, h, rgb(8, 24, 52), rgb(30, 96, 136));
             let mut layer = 0;
-            while layer < 3 {
-                let base = h * 2 / 3 + layer * 34;
-                let lv = layer as u8;
-                let col = rgb(28 + lv * 18, 52 + lv * 18, 88 + lv * 16);
-                let mut x = -160;
+            while layer < 4 {
+                let base = h * 3 / 5 + layer * 42;
+                let col = rgb((20 + layer * 14) as u8, (50 + layer * 16) as u8, (82 + layer * 16) as u8);
+                let mut x = -180;
                 while x < w {
-                    g.tri(x, base + 90, x + 200, base - 110 + layer * 26, x + 400, base + 90, col, 255);
-                    x += 240;
+                    g.tri(x, base + 110, x + 170, base - 90 + layer * 18, x + 360, base + 110, col, 255);
+                    x += 210;
                 }
                 layer += 1;
             }
+            g.circle(w * 4 / 5, h / 5, 58, rgb(236, 246, 250), 210);
+            g.rect(0, h * 3 / 4, w, h / 4, rgb(12, 34, 62), 100);
         }
         3 => {
-            g.vgrad(0, 0, w, h, rgb(6, 36, 74), rgb(24, 128, 168));
-            let mut y = 0;
-            while y < h {
-                g.line(0, y, w, y + 12, rgb(30, (100 + y * 90 / h) as u8, 150), 34);
-                y += 22;
-            }
+            /* Ember：余烬与环日 */
+            g.vgrad(0, 0, w, h, rgb(32, 8, 16), rgb(12, 6, 12));
+            g.circle(w / 2, h * 2 / 3, 150, rgb(240, 118, 48), 30);
+            g.circle(w / 2, h * 2 / 3, 96, rgb(255, 176, 76), 40);
+            g.circle(w / 2, h * 2 / 3, 60, rgb(255, 224, 150), 190);
+            g.rect(0, h * 4 / 5, w, h / 5, rgb(18, 6, 14), 170);
             let mut i = 0;
-            while i < 20 {
-                let x = ((i * 173 + 40) % w) as i32;
-                let yy = ((i * 97 + 30) % h) as i32;
-                g.circle(x, yy, 3 + (i % 4) * 2, rgb(120, 200, 240), 46);
+            while i < 40 {
+                let x = ((i * 211 + 40) % w) as i32;
+                let y = ((i * 97 + 30) % (h * 2 / 3)) as i32;
+                g.circle(x, y, 2, rgb(255, 190, 120), 60);
                 i += 1;
             }
         }
-        4 => {
-            g.vgrad(0, 0, w, h, rgb(84, 32, 44), rgb(18, 8, 22));
-            g.circle(w / 2, h * 2 / 3, 96, rgb(250, 148, 66), 190);
-            g.circle(w / 2, h * 2 / 3, 72, rgb(255, 206, 120), 220);
-            g.rect(0, h * 2 / 3, w, h / 3, rgb(38, 18, 40), 130);
-            stars(g, 30);
-        }
         _ => {
-            g.vgrad(0, 0, w, h, rgb(10, 15, 28), rgb(4, 6, 12));
-            g.ring(w * 3 / 4, h * 2 / 5, 250, 1, rgb(74, 140, 214), 44);
-            g.ring(w * 3 / 4, h * 2 / 5, 360, 1, rgb(58, 108, 170), 26);
-            g.ring(w * 3 / 4, h * 2 / 5, 470, 1, rgb(46, 84, 136), 16);
-            g.circle(w / 6, h * 4 / 5, 250, rgb(38, 88, 168), 12);
-            g.circle(w / 6, h * 4 / 5, 170, rgb(52, 114, 206), 10);
-            g.circle(w * 5 / 6, h * 4 / 5, 210, rgb(26, 64, 124), 10);
+            /* Circuit：电路网格 */
+            g.vgrad(0, 0, w, h, rgb(5, 12, 22), rgb(10, 22, 34));
+            let mut x = 0;
+            while x < w {
+                g.line(x, 0, x, h, rgb(44, 160, 160), 10);
+                x += 56;
+            }
+            let mut y = 0;
+            while y < h {
+                g.line(0, y, w, y, rgb(44, 160, 160), 10);
+                y += 56;
+            }
+            let mut i = 0;
+            while i < 26 {
+                let x = ((i * 173 + 60) % w) as i32;
+                let y = ((i * 107 + 44) % h) as i32;
+                g.circle(x, y, 4, rgb(84, 206, 190), 90);
+                g.circle(x, y, 2, rgb(180, 255, 242), 200);
+                i += 1;
+            }
             let tw = text_width("HYWOS", 6);
-            g.text_a(w / 2 - tw / 2, h / 2 - 44, "HYWOS", rgb(118, 168, 238), 6, 14);
-            let sw = text_width("自研 64 位 UEFI 系统", 2);
-            g.text_a(w / 2 - sw / 2, h / 2 + 26, "自研 64 位 UEFI 系统", rgb(96, 132, 190), 2, 34);
-            stars(g, 60);
+            g.text_a(w / 2 - tw / 2, h / 2 - 40, "HYWOS", rgb(84, 206, 190), 6, 16);
+            let sw = text_width("C/C++ KERNEL · RUST UI", 1);
+            g.text_a(w / 2 - sw / 2, h / 2 + 32, "C/C++ KERNEL · RUST UI", rgb(96, 138, 156), 1, 30);
         }
     }
 }

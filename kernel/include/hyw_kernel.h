@@ -1,4 +1,4 @@
-/* HYWOS 1.2.7 内核公共 C/C++ API
+/* HYWOS 1.2.8 内核公共 C/C++ API
  *
  * 内核核心（引导、架构、内存、调度、系统调用、驱动总线、诊断）全部由 C/C++ 实现；
  * Rust 只保留桌面合成器、窗口与应用（UI 层）。所有导出函数使用 Microsoft x64 ABI
@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define HYW_KERNEL_VERSION "1.2.7"
+#define HYW_KERNEL_VERSION "1.2.8"
 #define HYW_SECRET_COUNT 5
 
 enum {
@@ -49,17 +49,18 @@ enum {
 #define HYW_MAX_TASKS 16
 #define HYW_MAX_SYSCALLS 24
 
-/* 固定子系统索引，Rust 侧按同一顺序上报状态。网络子系统已在 1.2.7 移除。 */
+/* 固定子系统索引，Rust 侧按同一顺序上报状态。1.2.8 恢复网络子系统。 */
 enum {
     HYW_SUB_KERNEL = 0,
     HYW_SUB_VIDEO = 1,
     HYW_SUB_INPUT = 2,
     HYW_SUB_STORAGE = 3,
-    HYW_SUB_AUDIO = 4,
-    HYW_SUB_UI = 5,
-    HYW_SUB_RING3 = 6,
-    HYW_SUB_UPDATES = 7,
-    HYW_SUB_TOTAL_FIXED = 8
+    HYW_SUB_NETWORK = 4,
+    HYW_SUB_AUDIO = 5,
+    HYW_SUB_UI = 6,
+    HYW_SUB_RING3 = 7,
+    HYW_SUB_UPDATES = 8,
+    HYW_SUB_TOTAL_FIXED = 9
 };
 
 typedef struct {

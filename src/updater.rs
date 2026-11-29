@@ -1,8 +1,8 @@
 #![allow(dead_code)]
 
-//! 离线更新器（1.2.7）。
+//! 离线更新器（1.2.8）。
 //!
-//! 网络模块已移除，更新只扫描本地 `\updates\*.updpkg` 与已缓存的更新包。
+//! 1.2.8 更新器保持离线：只扫描本地 `\updates\*.updpkg` 与已缓存的更新包。
 //! 在线 GitHub Releases 检测不再可用；界面保留“检查更新/应用本地包”入口。
 
 use crate::fs::{self, Str80};
@@ -157,7 +157,7 @@ pub unsafe fn download_and_apply(rel: &Release) -> u8 {
     } else if let Some(p) = local_pkg_for(rel.version_code()) {
         src = p;
     } else {
-        /* 网络模块已移除，且本地没有对应更新包。 */
+        /* 1.2.8 未实现 TCP/HTTPS，且本地没有对应更新包。 */
         return 21;
     }
     let code = fs::apply_update_file(fs::usr_vol(), src.as_str());

@@ -7,7 +7,7 @@
  *   - CallbackDriver：运行期注册的自定义 probe
  *   - DriverBus：枚举、匹配、绑定、解绑与统计
  *
- * 网络驱动（e1000/e1000e/rtl8139/virtio-net/uefi-snp）已随网络模块移除。
+ * 1.2.8 恢复 e1000 以太网模块驱动（DHCP/DNS 由 Rust 网络栈实现）。
  */
 #include "hyw_kernel.h"
 
@@ -260,6 +260,7 @@ HYW_ABI void hyw_drivers_bootstrap(void) {
     make_module("virtio-gpu", HYW_BUS_VIRTIO, 0x1AF4, 0x1050);
     make_module("vmware-svga", HYW_BUS_PCI, 0x15AD, 0x0405);
     make_module("bochs-vbe", HYW_BUS_PLATFORM, 0x1234, 0x1111);
+    make_module("e1000", HYW_BUS_PCI, 0x8086, 0x100E);
     make_module("usb-hid", HYW_BUS_USB, 0x0000, 0x0000);
     make_module("uefi-absolute-ptr", HYW_BUS_PLATFORM, 0x0000, 0x0000);
 }

@@ -39,7 +39,7 @@ impl Terminal {
         self.hist = 0;
         self.cwd = Str80::empty();
         self.cwd.push_str(HOME);
-        self.print("HYWOS 终端 1.2.7 (x86_64 UEFI)");
+        self.print("HYWOS 终端 1.2.8 (x86_64 UEFI)");
         self.print("输入 help 查看可用命令，支持中文显示。");
         self.print("");
     }
@@ -106,6 +106,10 @@ impl Terminal {
                 self.print("df / mount  文件系统信息");
                 self.print("uname date ps uptime whoami");
                 self.print("weather     天气摘要（离线）");
+                self.print("net         e1000 链路、MAC、DHCP 地址");
+                self.print("dhcp        重新执行 DHCP 动态地址分配");
+                self.print("resolve <域名>  DNS A 记录解析");
+                self.print("ping <IP>   ARP/ICMP 连通性测试");
                 self.print("kernel      C/C++ 内核与 C++ 驱动总线状态");
                 self.print("kheap       内核堆统计（C 内存管理器）");
                 self.print("ktasks      内核协作调度器任务表");
@@ -216,7 +220,7 @@ impl Terminal {
                     }
                 }
             }
-            "uname" => self.print("HYWOS 1.2.7 x86_64 UEFI (C/C++ kernel + Rust UI)"),
+            "uname" => self.print("HYWOS 1.2.8 x86_64 UEFI (C/C++ kernel + Rust UI)"),
             "ring3" => {
                 let r = crate::ring3::run(false);
                 let mut i = 0;
@@ -238,7 +242,7 @@ impl Terminal {
                 }
             }
             "sysdiag" => {
-                self.print("HYWOS 1.2.7 · MEMZ-LMXDG 系统诊断");
+                self.print("HYWOS 1.2.8 · MEMZ-LMXDG 系统诊断");
                 self.print(if crate::hw::cpu().acpi_ok { "ACPI: MADT 已解析" } else { "ACPI: 未找到" });
                 self.print(if crate::power::acpi_ready() { "FADT: 已找到（软关机可用）" } else { "FADT: 未找到" });
                 let (ct, ce) = crate::hw::smp();
@@ -272,7 +276,12 @@ impl Terminal {
                 for c in " · VGA ".bytes() { e[m] = c; m += 1; }
                 m += hw::num2(&mut e[m..], p.vga, 1);
                 self.print(core::str::from_utf8_unchecked(&e[..m]));
-                self.print("网络: 模块已移除（应用保留离线界面）");
+                let nic = crate::kernel::net_info();
+                if nic.present {
+                    self.print("网络: Intel e1000 · DHCP/DNS 已启用");
+                } else {
+                    self.print("网络: 未发现 e1000");
+                }
             }
             "kernel" => {
                 self.print("HYWOS 混合内核（Hybrid）· C/C++ 内核核心 + Rust UI");
@@ -329,9 +338,120 @@ impl Terminal {
                     dj += 1;
                 }
             }
-            "dhcp" | "resolve" | "http" | "net" | "netspeed" | "ping" => {
-                self.print("网络模块已在 HYWOS 1.2.7 移除。");
-                self.print("浏览器、邮件、天气、商店、更新等应用保留离线界面。");
+            "dhcp" => {
+                if !crate::net::info().present {
+                    self.print("未发现 e1000 网卡，无法执行 DHCP。");
+                } else if crate::netstack::dhcp() {
+                    let c = crate::netstack::cfg();
+                    let mut b = [0u8; 48];
+                    let l = crate::net::fmt_ip(&mut b, c.ip);
+                    let mut line = [0u8; 72];
+                    let mut k = 0usize;
+                    for ch in "DHCP 成功：".bytes() { line[k] = ch; k += 1; }
+                    let mut i = 0;
+                    while i < l { line[k] = b[i]; k += 1; i += 1; }
+                    self.print(core::str::from_utf8_unchecked(&line[..k]));
+                } else {
+                    self.print("DHCP 超时：未收到 OFFER/ACK。");
+                }
+            }
+            "resolve" => {
+                if na < 2 {
+                    self.print("用法: resolve <域名>，例如 resolve example.com");
+                } else if let Some(ip) = crate::netstack::dns_resolve(args[1]) {
+                    let mut b = [0u8; 48];
+                    let l = crate::net::fmt_ip(&mut b, ip);
+                    let mut line = [0u8; 80];
+                    let mut k = 0usize;
+                    for ch in args[1].bytes() { if k < 50 { line[k] = ch; k += 1; } }
+                    for ch in " -> ".bytes() { line[k] = ch; k += 1; }
+                    let mut i = 0;
+                    while i < l { line[k] = b[i]; k += 1; i += 1; }
+                    self.print(core::str::from_utf8_unchecked(&line[..k]));
+                } else {
+                    self.print("DNS 解析失败：检查 DHCP 下发的 DNS 地址。");
+                }
+            }
+            "net" => {
+                let n = crate::net::info();
+                if !n.present {
+                    self.print("未发现 Intel e1000（82540EM/82574L）。");
+                } else {
+                    self.print(n.name);
+                    let mut b = [0u8; 48];
+                    let l = crate::net::fmt_mac(&mut b);
+                    let mut line = [0u8; 72];
+                    let mut k = 0usize;
+                    for ch in "MAC ".bytes() { line[k] = ch; k += 1; }
+                    let mut i = 0;
+                    while i < l { line[k] = b[i]; k += 1; i += 1; }
+                    for ch in "  链路 ".bytes() { line[k] = ch; k += 1; }
+                    for ch in (if n.link { "已连接" } else { "断开" }).bytes() { line[k] = ch; k += 1; }
+                    self.print(core::str::from_utf8_unchecked(&line[..k]));
+                    let c = crate::netstack::cfg();
+                    if c.ready {
+                        let mut ipb = [0u8; 32];
+                        let il = crate::net::fmt_ip(&mut ipb, c.ip);
+                        let mut mb = [0u8; 32];
+                        let ml = crate::net::fmt_ip(&mut mb, c.mask);
+                        let mut gb = [0u8; 32];
+                        let gl = crate::net::fmt_ip(&mut gb, c.gw);
+                        let mut db = [0u8; 32];
+                        let dl = crate::net::fmt_ip(&mut db, c.dns);
+                        let mut l1 = [0u8; 110];
+                        let mut q = 0usize;
+                        for ch in "IP ".bytes() { l1[q] = ch; q += 1; }
+                        i = 0; while i < il { l1[q] = ipb[i]; q += 1; i += 1; }
+                        l1[q] = b'/'; q += 1;
+                        i = 0; while i < ml { l1[q] = mb[i]; q += 1; i += 1; }
+                        for ch in "  GW ".bytes() { l1[q] = ch; q += 1; }
+                        i = 0; while i < gl { l1[q] = gb[i]; q += 1; i += 1; }
+                        self.print(core::str::from_utf8_unchecked(&l1[..q]));
+                        let mut l2 = [0u8; 72];
+                        let mut q2 = 0usize;
+                        for ch in "DNS ".bytes() { l2[q2] = ch; q2 += 1; }
+                        i = 0; while i < dl { l2[q2] = db[i]; q2 += 1; i += 1; }
+                        for ch in (if c.dhcp { "  DHCP 动态" } else { "  静态" }).bytes() { l2[q2] = ch; q2 += 1; }
+                        self.print(core::str::from_utf8_unchecked(&l2[..q2]));
+                    } else {
+                        self.print("DHCP 尚未获取地址，可执行 dhcp。");
+                    }
+                    let mut s = [0u8; 72];
+                    let mut q = 0usize;
+                    for ch in "收包 ".bytes() { s[q] = ch; q += 1; }
+                    q += hw::num2(&mut s[q..], n.rx, 1);
+                    for ch in "  发包 ".bytes() { s[q] = ch; q += 1; }
+                    q += hw::num2(&mut s[q..], n.tx, 1);
+                    self.print(core::str::from_utf8_unchecked(&s[..q]));
+                }
+            }
+            "ping" => {
+                if na < 2 {
+                    self.print("用法: ping <IP>，例如 ping 10.0.2.2");
+                } else if let Some(ip) = crate::net::parse_ip(args[1]) {
+                    if !crate::net::info().present {
+                        self.print("未发现 e1000，无法发送 ICMP。");
+                    } else {
+                        let ok = crate::kernel::ping(ip, 1500);
+                        let mut b = [0u8; 72];
+                        let mut l = 0usize;
+                        for ch in "PING ".bytes() { b[l] = ch; l += 1; }
+                        let mut i = 0;
+                        while i < 4 {
+                            l += hw::num2(&mut b[l..], ip[i] as u32, 1);
+                            if i < 3 { b[l] = b'.'; l += 1; }
+                            i += 1;
+                        }
+                        for ch in (if ok { ": 回复正常，链路可达" } else { ": 无回复（超时或配置未完成）" }).bytes() { b[l] = ch; l += 1; }
+                        self.print(core::str::from_utf8_unchecked(&b[..l]));
+                    }
+                } else {
+                    self.print("IP 格式错误");
+                }
+            }
+            "http" | "netspeed" => {
+                self.print("1.2.8 只实现 e1000 + DHCP + DNS，未实现 TCP/HTTP。");
+                self.print("浏览器、AI、在线更新仍保持离线界面。");
             }
             "kheap" => {
                 let hs = crate::ckernel::heap_stats();
@@ -809,22 +929,20 @@ fn sun_cloud(g: &Gfx, cx: i32, cy: i32, s: i32, frame: u32, cond: u8) {
 }
 
 pub unsafe fn draw(st: &mut AppState, id: AppId, g: &Gfx, x: i32, y: i32, w: i32, h: i32, focus: bool) {
-    card(g, x, y, w, h, 18);
+    card(g, x, y, w, h, 16);
     let th = HEADER_H;
-    g.round_rect(x, y, w, th, 18, rgb(238, 242, 251), 255);
-    g.rect(x, y + th - 14, w, 14, rgb(238, 242, 251), 255);
-    g.rect(x + 1, y + th - 2, w - 2, 1, rgb(210, 218, 232), 220);
-    let bcol = if focus { rgb(64, 72, 90) } else { rgb(150, 158, 174) };
-    let hov = if focus { rgb(236, 240, 248) } else { rgb(198, 204, 216) };
-    g.circle(x + w - 82, y + 20, 10, hov, 255);
-    g.line(x + w - 88, y + 21, x + w - 76, y + 21, bcol, 255);
-    g.circle(x + w - 56, y + 20, 10, hov, 255);
-    g.round_rect_outline(x + w - 61, y + 16, 10, 9, 2, bcol, 255);
-    g.circle(x + w - 30, y + 20, 10, hov, 255);
-    g.line(x + w - 35, y + 15, x + w - 25, y + 25, bcol, 255);
-    g.line(x + w - 25, y + 15, x + w - 35, y + 25, bcol, 255);
-    g.rect(x + w - 100, y + 10, 1, th - 20, rgb(210, 218, 232), 160);
-    g.text_center(x + w / 2, y + 13, id.name(), rgb(44, 50, 66), 1);
+    let hc = if focus { rgb(18, 24, 38) } else { rgb(27, 33, 48) };
+    g.round_rect(x, y, w, th, 16, hc, 255);
+    g.rect(x, y + th - 16, w, 16, hc, 255);
+    g.round_rect(x + 1, y + 1, w - 2, 14, 14, rgb(58, 78, 120), 90);
+    g.rect(x + 1, y + th - 1, w - 2, 1, rgb(84, 206, 190), if focus { 190 } else { 90 });
+    /* Aurora 2.0：左侧交通灯按钮 */
+    g.circle(x + 22, y + 20, 7, rgb(240, 96, 96), 255);
+    g.circle(x + 46, y + 20, 7, rgb(246, 190, 82), 255);
+    g.circle(x + 70, y + 20, 7, rgb(84, 206, 132), 255);
+    g.circle(x + 20, y + 18, 2, rgb(255, 255, 255), 90);
+    g.text(x + 92, y + 12, id.name(), if focus { rgb(232, 241, 255) } else { rgb(154, 166, 188) }, 1);
+    g.text(x + w - 58, y + 13, "HYW", rgb(84, 206, 190), 1);
     st.tick += 1;
     match id {
         AppId::Terminal => draw_term(&mut st.term, g, x, y, w, h),
@@ -932,25 +1050,28 @@ fn wall_thumb(g: &Gfx, x: i32, y: i32, idx: usize) {
     let w = 86;
     let h = 52;
     match idx % 5 {
+        0 => {
+            g.vgrad(x, y, w, h, rgb(4, 9, 20), rgb(22, 12, 44));
+            g.line(x, y + h / 2, x + w, y + h / 2 - 10, rgb(72, 224, 190), 120);
+            g.line(x, y + h / 2 + 6, x + w, y + h / 2 - 4, rgb(142, 120, 255), 80);
+        }
         1 => {
-            g.vgrad(x, y, w, h, rgb(8, 40, 48), rgb(30, 10, 46));
-            g.rect(x, y + h / 2, w, 2, rgb(70, 220, 170), 120);
+            g.vgrad(x, y, w, h, rgb(10, 6, 24), rgb(52, 18, 66));
+            g.circle(x + w / 3, y + h / 2, 12, rgb(190, 90, 190), 90);
+            g.circle(x + w * 2 / 3, y + h / 3, 9, rgb(90, 100, 220), 90);
         }
         2 => {
-            g.vgrad(x, y, w, h, rgb(24, 46, 86), rgb(96, 140, 184));
-            g.tri(x, y + h, x + w / 2, y + 16, x + w, y + h, rgb(40, 70, 110), 255);
+            g.vgrad(x, y, w, h, rgb(8, 24, 52), rgb(30, 96, 136));
+            g.tri(x, y + h, x + w / 2, y + 16, x + w, y + h, rgb(30, 70, 110), 255);
         }
         3 => {
-            g.vgrad(x, y, w, h, rgb(6, 36, 74), rgb(24, 128, 168));
-            g.rect(x, y + h / 2, w, 2, rgb(120, 200, 240), 90);
-        }
-        4 => {
-            g.vgrad(x, y, w, h, rgb(84, 32, 44), rgb(18, 8, 22));
-            g.circle(x + w / 2, y + h * 2 / 3, 10, rgb(250, 150, 70), 220);
+            g.vgrad(x, y, w, h, rgb(32, 8, 16), rgb(12, 6, 12));
+            g.circle(x + w / 2, y + h * 2 / 3, 8, rgb(250, 150, 70), 220);
         }
         _ => {
-            g.vgrad(x, y, w, h, rgb(10, 15, 28), rgb(4, 6, 12));
-            g.ring(x + w * 3 / 4, y + h / 2, 14, 1, rgb(74, 140, 214), 120);
+            g.vgrad(x, y, w, h, rgb(5, 12, 22), rgb(10, 22, 34));
+            g.line(x, y + h / 2, x + w, y + h / 2, rgb(44, 160, 160), 60);
+            g.line(x + w / 2, y, x + w / 2, y + h, rgb(44, 160, 160), 60);
         }
     }
 }
@@ -992,7 +1113,7 @@ unsafe fn draw_settings(s: &mut Settings, g: &Gfx, x: i32, y: i32, w: i32, h: i3
                 g.text(cx, cy + 226, m, if s.msg_ok { rgb(36, 160, 88) } else { rgb(192, 72, 68) }, 1);
             }
             g.text(cx, cy + 240, "桌面壁纸", rgb(36, 42, 58), 1);
-            let names = ["深空", "极光", "山脉", "海洋", "日落"];
+            let names = ["极光", "星云", "冰川", "余烬", "电路"];
             let cur = crate::ui::wallpaper_index();
             let mut i = 0;
             while i < 5 {
@@ -1009,12 +1130,12 @@ unsafe fn draw_settings(s: &mut Settings, g: &Gfx, x: i32, y: i32, w: i32, h: i3
         }
         1 => {
             g.text(cx, cy, "应用权限", rgb(36, 42, 58), 2);
-            g.text(cx, cy + 36, "按应用控制存储、通知与离线资源", rgb(132, 140, 158), 1);
+            g.text(cx, cy + 36, "按应用控制存储、通知与网络", rgb(132, 140, 158), 1);
             let apps = ["终端", "文件", "设置", "天气", "商店", "关于本机"];
             g.text(cx, cy + 68, "应用", rgb(150, 158, 176), 1);
             g.text(cx + 150, cy + 68, "存储", rgb(150, 158, 176), 1);
             g.text(cx + 250, cy + 68, "通知", rgb(150, 158, 176), 1);
-            g.text(cx + 340, cy + 68, "离线", rgb(150, 158, 176), 1);
+            g.text(cx + 340, cy + 68, "网络", rgb(150, 158, 176), 1);
             let mut i = 0;
             while i < 6 {
                 let ry = cy + 92 + i as i32 * 34;
@@ -1031,7 +1152,7 @@ unsafe fn draw_settings(s: &mut Settings, g: &Gfx, x: i32, y: i32, w: i32, h: i3
         }
         2 => {
             g.text(cx, cy, "软件更新", rgb(36, 42, 58), 2);
-            g.text(cx, cy + 34, "当前版本 1.2.7 · 离线 .updpkg 更新", rgb(132, 140, 158), 1);
+            g.text(cx, cy + 34, "当前版本 1.2.8 · 离线 .updpkg 更新", rgb(132, 140, 158), 1);
             let by = cy + 58;
             btn(g, cx, by, 140, 34, "检查更新 (C)", true);
             let can_dl = s.update_state == 2;
@@ -1094,7 +1215,7 @@ unsafe fn draw_settings(s: &mut Settings, g: &Gfx, x: i32, y: i32, w: i32, h: i3
             }
             g.text(cx, cy + 308, core::str::from_utf8_unchecked(&dev[..dl]), rgb(118, 128, 148), 1);
             g.text(cx, cy + 334, "离线检测：\\updates\\*.updpkg", rgb(150, 158, 176), 1);
-            g.text(cx, cy + 356, "网络模块已移除，不再访问 GitHub", rgb(150, 158, 176), 1);
+            g.text(cx, cy + 356, "1.2.8 未实现 TCP/HTTPS，更新保持离线", rgb(150, 158, 176), 1);
             g.text(cx, cy + 378, "更新只替换内核文件，用户数据保留", rgb(150, 158, 176), 1);
             if s.msg_len > 0 {
                 let m = core::str::from_utf8_unchecked(&s.msg[..s.msg_len]);
@@ -1259,11 +1380,11 @@ unsafe fn draw_about(g: &Gfx, x: i32, y: i32, w: i32, h: i32) {
     g.round_rect(lx - 6, ly - 6, 108, 108, 24, rgb(16, 26, 58), 40);
     g.blit_rgba(lx, ly, 96, 96, &crate::logo::LOGO_RGBA, crate::logo::LOGO_SIZE as i32, crate::logo::LOGO_SIZE as i32);
     g.big_text(cx - 40, y + 138, "HYWOS", rgb(28, 36, 56), 255);
-    g.text_center(cx, y + 190, "C/C++ 内核桌面版 · 版本 1.2.7", rgb(108, 118, 140), 1);
+    g.text_center(cx, y + 190, "C/C++ 内核桌面版 · 版本 1.2.8", rgb(108, 118, 140), 1);
     let vx = x + 22 + 40;
     let mut ry = y + 212;
     g.text(x + 22, ry, "内核", rgb(68, 78, 98), 1);
-    g.text(vx, ry, "HYWOS Kernel 1.2.7（C/C++ 内核 + Rust UI）", rgb(68, 78, 98), 1);
+    g.text(vx, ry, "HYWOS Kernel 1.2.8（C/C++ 内核 + Rust UI）", rgb(68, 78, 98), 1);
     ry += 19;
     g.text(x + 22, ry, "架构", rgb(68, 78, 98), 1);
     let mut ab = [0u8; 64];
@@ -1282,7 +1403,22 @@ unsafe fn draw_about(g: &Gfx, x: i32, y: i32, w: i32, h: i32) {
     g.text(vx, ry, crate::kernel::audio_name(), rgb(68, 78, 98), 1);
     ry += 19;
     g.text(x + 22, ry, "网络", rgb(68, 78, 98), 1);
-    g.text(vx, ry, "模块已移除 · 应用保留离线界面", rgb(68, 78, 98), 1);
+    let nic = crate::net::info();
+    if nic.present {
+        let c = crate::netstack::cfg();
+        let mut nb = [0u8; 72];
+        let mut nl = 0usize;
+        for ch in "e1000 · ".bytes() { nb[nl] = ch; nl += 1; }
+        if c.ready {
+            for ch in "DHCP ".bytes() { nb[nl] = ch; nl += 1; }
+            nl += crate::net::fmt_ip(&mut nb[nl..], c.ip);
+        } else {
+            for ch in "等待 DHCP".bytes() { nb[nl] = ch; nl += 1; }
+        }
+        g.text(vx, ry, core::str::from_utf8_unchecked(&nb[..nl]), rgb(68, 78, 98), 1);
+    } else {
+        g.text(vx, ry, "未发现 Intel e1000", rgb(68, 78, 98), 1);
+    }
     ry += 19;
     g.text(x + 22, ry, "特权", rgb(68, 78, 98), 1);
     g.text(vx, ry, "Ring0 内核 · Ring3 用户态 · 双页表", rgb(68, 78, 98), 1);
@@ -1718,7 +1854,7 @@ unsafe fn do_check_update(s: &mut Settings) {
     match crate::updater::check_update() {
         crate::updater::Check::Latest(_a, _b, _c) => {
             s.update_state = 1;
-            set_update_msg(s, true, "已是最新版本 1.2.7");
+            set_update_msg(s, true, "已是最新版本 1.2.8");
         }
         crate::updater::Check::Available(r) => {
             s.release = r;

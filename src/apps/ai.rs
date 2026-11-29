@@ -161,7 +161,7 @@ impl AiState {
             return AppAction::None;
         }
         self.busy = false;
-        self.set_status(false, "网络模块已移除，无法连接 OpenAI；配置界面保留");
+        self.set_status(false, "1.2.8 未实现 TCP/HTTPS，AI 在线请求不可用；配置界面保留");
         AppAction::None
     }
 

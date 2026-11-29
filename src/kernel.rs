@@ -1,15 +1,15 @@
 #![allow(dead_code)]
 
-//! 内核前端（1.2.7）。
+//! 内核前端（1.2.8）。
 //!
 //! 权威状态在 `kernel/` 的 C/C++ 内核中：架构、堆、调度器、系统调用表与驱动总线。
-//! Rust 负责硬件探测与 UI，并把探测结果上报给内核。网络模块已移除，应用保留
-//! 离线界面，通过 `NetState` 读取“已移除”状态。
+//! Rust 负责硬件探测与 UI，并把探测结果上报给内核。1.2.8 恢复 e1000 驱动、
+//! DHCP 动态地址分配与 DNS 解析。
 
 use crate::ckernel;
 use crate::efi::*;
 
-pub const SUBSYS_TOTAL: usize = 8;
+pub const SUBSYS_TOTAL: usize = 9;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum State {
@@ -30,32 +30,12 @@ static mut SUBS: [Subsystem; SUBSYS_TOTAL] = [
     Subsystem { name: "Video", state: State::Down, detail: "" },
     Subsystem { name: "Input", state: State::Down, detail: "" },
     Subsystem { name: "Storage", state: State::Down, detail: "" },
+    Subsystem { name: "Network", state: State::Down, detail: "" },
     Subsystem { name: "Audio", state: State::Down, detail: "" },
     Subsystem { name: "UI", state: State::Down, detail: "" },
     Subsystem { name: "Ring3", state: State::Down, detail: "" },
     Subsystem { name: "Updates", state: State::Down, detail: "" },
 ];
-
-/// 应用侧网络状态：1.2.7 起网络模块被移除，这里只提供只读离线描述。
-pub struct NetState {
-    pub present: bool,
-    pub kind: u8,
-    pub name: &'static str,
-    pub mac: [u8; 6],
-    pub link: bool,
-    pub tx: u32,
-    pub rx: u32,
-}
-
-static OFFLINE_NET: NetState = NetState {
-    present: false,
-    kind: 0,
-    name: "网络模块已移除",
-    mac: [0; 6],
-    link: false,
-    tx: 0,
-    rx: 0,
-};
 
 pub fn subs() -> &'static [Subsystem; SUBSYS_TOTAL] {
     unsafe { &*core::ptr::addr_of!(SUBS) }
@@ -182,6 +162,17 @@ pub unsafe fn init() {
 
     ckernel::set_state(ckernel::SUB_STORAGE, ckernel::ST_READY, "FAT16/FAT32 + VFS");
 
+    let nic = crate::net::info();
+    if nic.present {
+        if crate::netstack::has_lease() {
+            ckernel::set_state(ckernel::SUB_NETWORK, ckernel::ST_READY, "e1000 · DHCP 已分配");
+        } else {
+            ckernel::set_state(ckernel::SUB_NETWORK, ckernel::ST_DEGRADED, "e1000 · 等待 DHCP");
+        }
+    } else {
+        ckernel::set_state(ckernel::SUB_NETWORK, ckernel::ST_DOWN, "未发现 e1000");
+    }
+
     ckernel::set_state(
         ckernel::SUB_AUDIO,
         if crate::audio::ok() { ckernel::ST_READY } else { ckernel::ST_DEGRADED },
@@ -292,12 +283,12 @@ pub fn audio_name() -> &'static str {
     crate::audio::name()
 }
 
-pub fn net_info() -> &'static NetState {
-    &OFFLINE_NET
+pub fn net_info() -> &'static crate::net::Nic {
+    crate::net::info()
 }
 
-pub fn ping(_ip: [u8; 4], _timeout_ms: u32) -> bool {
-    false
+pub fn ping(ip: [u8; 4], timeout_ms: u32) -> bool {
+    unsafe { crate::net::ping(ip, timeout_ms) }
 }
 
 pub fn windows() -> usize {

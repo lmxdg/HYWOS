@@ -318,8 +318,17 @@ impl Suite {
                 cat(&mut m2, &mut l2, " MB");
                 g.text(cx + 12, top + 50, core::str::from_utf8_unchecked(&m2[..l2]), SUB, 1);
             } else if i == 4 {
-                g.text(cx + 12, top + 30, "已移除", TXT, 1);
-                g.text(cx + 12, top + 50, "应用保留离线界面", SUB, 1);
+                let nic = crate::net::info();
+                let nc = crate::netstack::cfg();
+                g.text(cx + 12, top + 30, if nic.present { "e1000" } else { "未发现" }, TXT, 1);
+                let mut nb = [0u8; 32];
+                let mut nl = 0usize;
+                if nic.present && nc.ready {
+                    nl = crate::net::fmt_ip(&mut nb, nc.ip);
+                } else {
+                    for ch in "DHCP 未就绪".bytes() { nb[nl] = ch; nl += 1; }
+                }
+                g.text(cx + 12, top + 50, core::str::from_utf8_unchecked(&nb[..nl]), SUB, 1);
             } else {
                 g.text(cx + 12, top + 34, core::str::from_utf8_unchecked(&b[..l]), if i == 3 { GREEN } else { TXT }, 2);
             }
@@ -644,13 +653,13 @@ impl Suite {
             if self.url_len == 0 { return true; }
             let _u = core::str::from_utf8_unchecked(&self.url[..self.url_len]);
             self.page_len = 0;
-            for c in "HYWOS 浏览器\n\n网络模块已在 1.2.7 移除。\n\n本地页面、离线笔记与已安装应用仍可使用。\n在线网址访问不可用。\n".bytes() {
+            for c in "HYWOS 浏览器\n\n1.2.8 已实现 e1000、DHCP 与 DNS，\n但尚未实现 TCP/HTTP。\n\n本地页面、离线笔记与已安装应用仍可使用。\n".bytes() {
                 if self.page_len < self.page.len() {
                     self.page[self.page_len] = c;
                     self.page_len += 1;
                 }
             }
-            self.msg("网络模块已移除，已返回离线页面", false);
+            self.msg("需要 TCP/HTTP，1.2.8 暂不支持在线网页", false);
             return true;
         }
         if ch == 8 || scan == 0x17 {
@@ -1600,8 +1609,8 @@ unsafe fn seed_home() {
     let seeds = [
         ("\\home\\user\\Notes\\welcome.txt", "欢迎使用 HYWOS 备忘录\nCtrl+S 保存，Enter 换行。\n"),
         ("\\home\\user\\Contacts\\contacts.txt", "HYWOS 支持|10086|support@hywos.local\n"),
-        ("\\home\\user\\Messages\\threads.txt", "系统|欢迎使用 HYWOS 1.2.7 信息|--:--\n"),
-        ("\\home\\user\\Mail\\inbox.txt", "HYWOS 团队|欢迎使用 1.2.7|--:--\n"),
+        ("\\home\\user\\Messages\\threads.txt", "系统|欢迎使用 HYWOS 1.2.8 信息|--:--\n"),
+        ("\\home\\user\\Mail\\inbox.txt", "HYWOS 团队|欢迎使用 1.2.8|--:--\n"),
     ];
     let mut i = 0;
     while i < seeds.len() {

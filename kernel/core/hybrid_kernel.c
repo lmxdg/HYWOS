@@ -1,4 +1,4 @@
-/* HYWOS 1.2.7 内核核心（C 实现）
+/* HYWOS 1.2.8 内核核心（C 实现）
  *
  * 与 1.2.6 的“薄注册表”不同，这里持有真正的内核职责：
  *   - 架构初始化（CPUID/TSC/串口/IDT 辅助）
@@ -59,7 +59,8 @@ static void register_fixed(void) {
     register_one("Kernel Core", "C/C++ 内核 · 架构/堆/调度/系统调用");
     register_one("Video", "图形子系统");
     register_one("Input", "输入子系统");
-    register_one("Storage", "存储子系统（网络模块已移除）");
+    register_one("Storage", "存储子系统");
+    register_one("Network", "e1000 + DHCP/DNS 网络子系统");
     register_one("Audio", "音频子系统");
     register_one("UI", "Rust 合成器与桌面");
     register_one("Ring3", "用户态与双页表");
@@ -130,7 +131,8 @@ unsigned int hyw_kernel_caps(void) {
     c |= 1u << 6; /* UEFI 引导 */
     c |= 1u << 7; /* BIOS 引导 */
     c |= 1u << 8; /* 内核秘密槽 */
-    c |= 1u << 9; /* 网络模块已移除 */
+    c |= 1u << 9; /* e1000 以太网 */
+    c |= 1u << 10; /* DHCP / DNS */
     return c;
 }
 

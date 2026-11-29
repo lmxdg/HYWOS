@@ -118,23 +118,19 @@ fn push_hex(v: u64) {
 }
 
 unsafe fn cr3() -> u64 {
-    let v: u64;
-    asm!("mov {}, cr3", out(reg) v, options(nomem, nostack));
-    v
+    crate::ckernel::cr3()
 }
 
 unsafe fn cr4() -> u64 {
-    let v: u64;
-    asm!("mov {}, cr4", out(reg) v, options(nomem, nostack));
-    v
+    crate::ckernel::cr4()
 }
 
 unsafe fn set_cr3(v: u64) {
-    asm!("mov cr3, {}", in(reg) v, options(nostack));
+    crate::ckernel::set_cr3(v);
 }
 
 unsafe fn set_cr4(v: u64) {
-    asm!("mov cr4, {}", in(reg) v, options(nostack));
+    crate::ckernel::set_cr4(v);
 }
 
 unsafe fn rflags() -> u64 {
@@ -172,25 +168,7 @@ fn tss_desc(buf: &mut [u8], idx: usize, base: u64, limit: u32) {
     buf[o + 11] = (base >> 56) as u8;
 }
 
-fn gate(idt: &mut [u8], vec: usize, handler: u64, sel: u16, attr: u8) {
-    let o = vec * 16;
-    idt[o] = handler as u8;
-    idt[o + 1] = (handler >> 8) as u8;
-    idt[o + 2] = sel as u8;
-    idt[o + 3] = (sel >> 8) as u8;
-    idt[o + 4] = 0;
-    idt[o + 5] = attr;
-    idt[o + 6] = (handler >> 16) as u8;
-    idt[o + 7] = (handler >> 24) as u8;
-    idt[o + 8] = (handler >> 32) as u8;
-    idt[o + 9] = (handler >> 40) as u8;
-    idt[o + 10] = (handler >> 48) as u8;
-    idt[o + 11] = (handler >> 56) as u8;
-    idt[o + 12] = 0;
-    idt[o + 13] = 0;
-    idt[o + 14] = 0;
-    idt[o + 15] = 0;
-}
+
 
 unsafe fn pml4e(tbl: *mut u8, idx: usize, v: u64) {
     core::ptr::write_volatile(tbl.add(idx * 8) as *mut u64, v);
@@ -272,8 +250,8 @@ unsafe fn init_once() -> bool {
     while k < 8 { gn[2 + k] = b[k]; k += 1; }
     asm!("lgdt [{}]", in(reg) gn.as_ptr(), options(nostack));
 
-    // 复制固件 IDT 并安装 syscall/异常门
-    asm!("sidt [{}]", in(reg) core::ptr::addr_of_mut!(IDTR_OLD) as *mut u8, options(nostack));
+    // 复制固件 IDT 并安装 syscall/异常门（门描述符由 C 内核负责编码）
+    crate::ckernel::idt_get(&mut *core::ptr::addr_of_mut!(IDTR_OLD));
     let oi = &*core::ptr::addr_of!(IDTR_OLD);
     let ilim = u16::from_le_bytes([oi[0], oi[1]]) as usize;
     let ibase = u64::from_le_bytes([oi[2], oi[3], oi[4], oi[5], oi[6], oi[7], oi[8], oi[9]]);
@@ -282,18 +260,18 @@ unsafe fn init_once() -> bool {
     i = 0;
     while i < icopy { idt[i] = *((ibase as *const u8).add(i)); i += 1; }
     let newlim = if ilim < 0x80F { 0x80F } else { ilim };
-    gate(idt, 0x80, ring3_isr_syscall as *const () as u64, KCODE_SEL, 0xEE);
-    gate(idt, 14, ring3_isr_pf as *const () as u64, KCODE_SEL, 0x8E);
-    gate(idt, 13, ring3_isr_gp as *const () as u64, KCODE_SEL, 0x8E);
-    gate(idt, 6, ring3_isr_ud as *const () as u64, KCODE_SEL, 0x8E);
-    gate(idt, 8, ring3_isr_df as *const () as u64, KCODE_SEL, 0x8E);
+    crate::ckernel::idt_set_gate(idt, 0x80, ring3_isr_syscall as *const () as u64, KCODE_SEL, 0xEE);
+    crate::ckernel::idt_set_gate(idt, 14, ring3_isr_pf as *const () as u64, KCODE_SEL, 0x8E);
+    crate::ckernel::idt_set_gate(idt, 13, ring3_isr_gp as *const () as u64, KCODE_SEL, 0x8E);
+    crate::ckernel::idt_set_gate(idt, 6, ring3_isr_ud as *const () as u64, KCODE_SEL, 0x8E);
+    crate::ckernel::idt_set_gate(idt, 8, ring3_isr_df as *const () as u64, KCODE_SEL, 0x8E);
     let inew = &mut *core::ptr::addr_of_mut!(IDTR_NEW);
     inew[0] = newlim as u8;
     inew[1] = (newlim >> 8) as u8;
     let ib = (core::ptr::addr_of!(IDT_BUF) as u64).to_le_bytes();
     k = 0;
     while k < 8 { inew[2 + k] = ib[k]; k += 1; }
-    asm!("lidt [{}]", in(reg) inew.as_ptr(), options(nostack));
+    crate::ckernel::idt_set(&*inew);
 
     LTR_SEL = TSS_SEL;
     asm!("ltr [{0}]", in(reg) core::ptr::addr_of!(LTR_SEL), options(nostack));

@@ -39,7 +39,7 @@ impl Terminal {
         self.hist = 0;
         self.cwd = Str80::empty();
         self.cwd.push_str(HOME);
-        self.print("HYWOS 终端 1.2.6 (x86_64 UEFI)");
+        self.print("HYWOS 终端 1.2.7 (x86_64 UEFI)");
         self.print("输入 help 查看可用命令，支持中文显示。");
         self.print("");
     }
@@ -105,16 +105,15 @@ impl Terminal {
                 self.print("mv a b      移动文件");
                 self.print("df / mount  文件系统信息");
                 self.print("uname date ps uptime whoami");
-                self.print("weather     天气摘要");
-                self.print("kernel      混合内核与驱动总线状态");
-                self.print("net         网卡驱动、DHCP/IP/DNS 状态");
-                self.print("dhcp        重新获取 DHCP 地址");
-                self.print("resolve <域名>  DNS A 记录查询");
-                self.print("http <URL>  自研 TCP/IP 栈 HTTP GET");
+                self.print("weather     天气摘要（离线）");
+                self.print("kernel      C/C++ 内核与 C++ 驱动总线状态");
+                self.print("kheap       内核堆统计（C 内存管理器）");
+                self.print("ktasks      内核协作调度器任务表");
+                self.print("ksyscalls   内核系统调用注册表");
                 self.print("ring3       运行 Ring3 用户态程序（双页表）");
                 self.print("ring3f      Ring3 页表隔离测试");
-                self.print("ping <IP>   ARP/ICMP 连通性测试");
                 self.print("screenshot  截取屏幕");
+                self.print("about       打开关于本机");
                 self.print("clear       清屏");
                 self.print("exit        关闭终端窗口");
             }
@@ -217,7 +216,7 @@ impl Terminal {
                     }
                 }
             }
-            "uname" => self.print("HYWOS 1.2.6 x86_64 UEFI (Rust no_std kernel)"),
+            "uname" => self.print("HYWOS 1.2.7 x86_64 UEFI (C/C++ kernel + Rust UI)"),
             "ring3" => {
                 let r = crate::ring3::run(false);
                 let mut i = 0;
@@ -239,7 +238,7 @@ impl Terminal {
                 }
             }
             "sysdiag" => {
-                self.print("HYWOS 1.2.6 · MEMZ-LMXDG 系统诊断");
+                self.print("HYWOS 1.2.7 · MEMZ-LMXDG 系统诊断");
                 self.print(if crate::hw::cpu().acpi_ok { "ACPI: MADT 已解析" } else { "ACPI: 未找到" });
                 self.print(if crate::power::acpi_ready() { "FADT: 已找到（软关机可用）" } else { "FADT: 未找到" });
                 let (ct, ce) = crate::hw::smp();
@@ -273,7 +272,7 @@ impl Terminal {
                 for c in " · VGA ".bytes() { e[m] = c; m += 1; }
                 m += hw::num2(&mut e[m..], p.vga, 1);
                 self.print(core::str::from_utf8_unchecked(&e[..m]));
-                self.print(if crate::net::info().present { "网络: 已连接（net / ping 命令）" } else { "网络: 未连接" });
+                self.print("网络: 模块已移除（应用保留离线界面）");
             }
             "kernel" => {
                 self.print("HYWOS 混合内核（Hybrid）· C/C++ 内核核心 + Rust UI");
@@ -330,166 +329,126 @@ impl Terminal {
                     dj += 1;
                 }
             }
-            "dhcp" => {
-                if crate::netstack::dhcp() {
-                    self.print("DHCP 已获取地址");
-                } else {
-                    self.print("DHCP 超时，保留静态配置");
-                }
+            "dhcp" | "resolve" | "http" | "net" | "netspeed" | "ping" => {
+                self.print("网络模块已在 HYWOS 1.2.7 移除。");
+                self.print("浏览器、邮件、天气、商店、更新等应用保留离线界面。");
             }
-            "resolve" => {
-                if na < 2 {
-                    self.print("用法: resolve <域名>");
-                } else if let Some(ip) = crate::netstack::dns_resolve(args[1]) {
-                    let mut b = [0u8; 32];
-                    let l = crate::net::fmt_ip(&mut b, ip);
-                    self.print(core::str::from_utf8_unchecked(&b[..l]));
-                } else {
-                    self.print("DNS 解析失败");
-                }
+            "kheap" => {
+                let hs = crate::ckernel::heap_stats();
+                let mut b = [0u8; 92];
+                let mut l = 0usize;
+                for c in "内核堆 总 ".bytes() { b[l] = c; l += 1; }
+                l += hw::num2(&mut b[l..], (hs.total / 1024) as u32, 1);
+                for c in " KiB · 已用 ".bytes() { b[l] = c; l += 1; }
+                l += hw::num2(&mut b[l..], hs.used as u32, 1);
+                for c in " B · 峰值 ".bytes() { b[l] = c; l += 1; }
+                l += hw::num2(&mut b[l..], hs.peak as u32, 1);
+                for c in " B".bytes() { b[l] = c; l += 1; }
+                self.print(core::str::from_utf8_unchecked(&b[..l]));
+                let mut c = [0u8; 72];
+                let mut k = 0usize;
+                for ch in "分配 ".bytes() { c[k] = ch; k += 1; }
+                k += hw::num2(&mut c[k..], hs.allocs as u32, 1);
+                for ch in " 次 · 释放 ".bytes() { c[k] = ch; k += 1; }
+                k += hw::num2(&mut c[k..], hs.frees as u32, 1);
+                for ch in " 次 · C 首次适配".bytes() { c[k] = ch; k += 1; }
+                self.print(core::str::from_utf8_unchecked(&c[..k]));
             }
-            "http" => {
-                if na < 2 {
-                    self.print("用法: http <URL>，例如 http://10.0.2.2/");
-                } else {
-                    let mut buf = [0u8; 1024];
-                    if let Some(n) = crate::netstack::http_get(args[1], &mut buf) {
-                        self.print("HTTP 响应正文：");
-                        let mut off = 0;
-                        let mut rows = 0;
-                        while off < n && rows < 12 {
-                            let mut line = [0u8; 92];
-                            let mut l = 0;
-                            while off < n && buf[off] != b'\n' && l < 90 {
-                                let c = buf[off];
-                                line[l] = if c == b'\r' { b' ' } else { c };
-                                l += 1;
-                                off += 1;
-                            }
-                            if off < n && buf[off] == b'\n' { off += 1; }
-                            self.print(core::str::from_utf8_unchecked(&line[..l]));
-                            rows += 1;
-                        }
-                    } else {
-                        self.print("HTTP 请求失败（检查 DNS/TCP）");
-                    }
-                }
-            }
-            "net" => {
-                let n = crate::kernel::net_info();
-                self.print(if n.present { "自研网卡驱动" } else { "未绑定自研驱动" });
-                if n.present {
-                    self.print(n.name);
-                    let mut b = [0u8; 32];
-                    let l = crate::net::fmt_mac(&mut b);
-                    let mut line = [0u8; 64];
-                    let mut ll = 0;
-                    for c in "MAC ".bytes() { line[ll] = c; ll += 1; }
-                    let mut i = 0;
-                    while i < l { line[ll] = b[i]; ll += 1; i += 1; }
-                    for c in " 链路 ".bytes() { line[ll] = c; ll += 1; }
-                    for c in (if n.link { "已连接" } else { "断开" }).bytes() { line[ll] = c; ll += 1; }
-                    self.print(core::str::from_utf8_unchecked(&line[..ll]));
-                    let _ = crate::netstack::ensure();
-                    let c = crate::netstack::cfg();
-                    let mut b2 = [0u8; 64];
-                    let l1 = crate::net::fmt_ip(&mut b2, c.ip);
-                    let mut bm = [0u8; 32];
-                    let lm = crate::net::fmt_ip(&mut bm, c.mask);
-                    let mut line2 = [0u8; 110];
-                    let mut k = 0;
-                    for cc in "IP ".bytes() { line2[k] = cc; k += 1; }
-                    let mut i = 0;
-                    while i < l1 { line2[k] = b2[i]; k += 1; i += 1; }
-                    line2[k] = b'/'; k += 1;
-                    i = 0;
-                    while i < lm { line2[k] = bm[i]; k += 1; i += 1; }
-                    for cc in "  网关 ".bytes() { line2[k] = cc; k += 1; }
-                    let mut b3 = [0u8; 24];
-                    let l2 = crate::net::fmt_ip(&mut b3, c.gw);
-                    i = 0;
-                    while i < l2 { line2[k] = b3[i]; k += 1; i += 1; }
-                    self.print(core::str::from_utf8_unchecked(&line2[..k]));
-                    let mut bd = [0u8; 24];
-                    let ld = crate::net::fmt_ip(&mut bd, c.dns);
-                    let mut line5 = [0u8; 80];
-                    let mut kd = 0;
-                    for cc in "DNS ".bytes() { line5[kd] = cc; kd += 1; }
-                    i = 0;
-                    while i < ld { line5[kd] = bd[i]; kd += 1; i += 1; }
-                    for cc in (if c.dhcp { "  DHCP" } else { "  静态配置" }).bytes() { line5[kd] = cc; kd += 1; }
-                    self.print(core::str::from_utf8_unchecked(&line5[..kd]));
-                    let mut line3 = [0u8; 64];
-                    let mut k2 = 0;
-                    for c in "收包 ".bytes() { line3[k2] = c; k2 += 1; }
-                    k2 += crate::hw::num2(&mut line3[k2..], n.rx, 1);
-                    for c in "  发包 ".bytes() { line3[k2] = c; k2 += 1; }
-                    k2 += crate::hw::num2(&mut line3[k2..], n.tx, 1);
-                    self.print(core::str::from_utf8_unchecked(&line3[..k2]));
-                } else if crate::hw::net().present {
-                    self.print("固件 SNP 可用，HTTP 由固件提供");
-                }
-            }
-            "netspeed" => {
-                self.print("正在测速：http://example.com/ ...");
-                let mut buf = [0u8; 8192];
-                let t0 = crate::hw::uptime_secs();
-                match crate::http::get("http://example.com/", &mut buf) {
-                    Ok(n) => {
-                        let t1 = crate::hw::uptime_secs();
-                        let dt = if t1 > t0 { t1 - t0 } else { 0 };
-                        let mut b = [0u8; 96];
+            "ktasks" => {
+                self.print("  ID  PRIO  SWITCH  STATE  NAME");
+                let n = crate::ckernel::task_count();
+                let mut i = 0;
+                while i < 16 {
+                    if i < n && !crate::ckernel::task_name(i).is_empty() {
+                        let mut b = [0u8; 92];
                         let mut l = 0usize;
-                        for c in "下载 ".bytes() { b[l] = c; l += 1; }
-                        l += hw::num2(&mut b[l..], n as u32, 1);
-                        for c in " 字节，耗时 ".bytes() { b[l] = c; l += 1; }
-                        l += hw::num2(&mut b[l..], dt, 1);
-                        for c in " 秒".bytes() { b[l] = c; l += 1; }
-                        self.print(core::str::from_utf8_unchecked(&b[..l]));
-                        if dt == 0 {
-                            self.print("秒级计时：小于 1 秒，说明吞吐正常");
-                        } else {
-                            let kbps = (n as u32 / 1024) / dt;
-                            let mut c = [0u8; 72];
-                            let mut k = 0usize;
-                            for ch in "平均吞吐约 ".bytes() { c[k] = ch; k += 1; }
-                            k += hw::num2(&mut c[k..], kbps, 1);
-                            for ch in " KB/s".bytes() { c[k] = ch; k += 1; }
-                            self.print(core::str::from_utf8_unchecked(&c[..k]));
+                        b[l] = b' '; l += 1;
+                        l += hw::num2(&mut b[l..], i as u32, 2);
+                        for c in "    ".bytes() { b[l] = c; l += 1; }
+                        l += hw::num2(&mut b[l..], crate::ckernel::task_prio(i), 1);
+                        for c in "     ".bytes() { b[l] = c; l += 1; }
+                        l += hw::num2(&mut b[l..], crate::ckernel::task_switch_of(i) as u32, 1);
+                        for c in "   ".bytes() { b[l] = c; l += 1; }
+                        for c in crate::ckernel::task_state_name(crate::ckernel::task_state(i)).bytes() {
+                            if l < 84 { b[l] = c; l += 1; }
                         }
+                        for c in "  ".bytes() { b[l] = c; l += 1; }
+                        for c in crate::ckernel::task_name(i).bytes() { if l < 90 { b[l] = c; l += 1; } }
+                        self.print(core::str::from_utf8_unchecked(&b[..l]));
                     }
-                    Err(_) => self.print("测速失败：检查网络连通性或 URL"),
+                    i += 1;
                 }
             }
-            "ping" => {
-                if na < 2 {
-                    self.print("用法: ping <IP>，例如 ping 10.0.2.2");
-                } else if let Some(ip) = crate::net::parse_ip(args[1]) {
-                    let ok = crate::kernel::ping(ip, 1500);
-                    let mut b = [0u8; 64];
-                    let mut l = 0;
-                    for c in "PING ".bytes() { b[l] = c; l += 1; }
-                    let mut i = 0;
-                    while i < 4 {
-                        l += crate::hw::num2(&mut b[l..], ip[i] as u32, 1);
-                        if i < 3 { b[l] = b'.'; l += 1; }
-                        i += 1;
+            "ksyscalls" => {
+                self.print("  NR   CALLS  NAME");
+                let mut i = 0;
+                while i < 24 {
+                    if !crate::ckernel::syscall_name(i).is_empty() {
+                        let mut b = [0u8; 80];
+                        let mut l = 0usize;
+                        b[l] = b' '; l += 1;
+                        l += hw::num2(&mut b[l..], i as u32, 2);
+                        for c in "  ".bytes() { b[l] = c; l += 1; }
+                        l += hw::num2(&mut b[l..], crate::ckernel::syscall_calls(i) as u32, 1);
+                        for c in "  ".bytes() { b[l] = c; l += 1; }
+                        for c in crate::ckernel::syscall_name(i).bytes() { if l < 78 { b[l] = c; l += 1; } }
+                        self.print(core::str::from_utf8_unchecked(&b[..l]));
                     }
-                    for c in (if ok { ": 回复正常，链路可达" } else { ": 无回复（超时或未配置）" }).bytes() { b[l] = c; l += 1; }
-                    self.print(core::str::from_utf8_unchecked(&b[..l]));
-                } else {
-                    self.print("IP 格式错误");
+                    i += 1;
                 }
+            }
+            "kdiag" => {
+                crate::ckernel::diag();
+                self.print("C/C++ 内核诊断已写入 COM1 串口。");
+                self.print("包含 CPU/TSC、内核堆、调度器、系统调用、驱动与子系统状态。");
+            }
+            "matrix" => {
+                let on = crate::ckernel::secret_toggle(crate::ckernel::SECRET_MATRIX);
+                self.print(if on != 0 { "终端滤镜：数字雨" } else { "终端滤镜已关闭" });
+            }
+            "hyw" => {
+                let _ = crate::ckernel::secret_enable(crate::ckernel::SECRET_ASCII);
+                self.print("  #     #  #     #  #     #   #######   #####");
+                self.print("  #     #   #   #   #     #  #     #  #     #");
+                self.print("  #######    # #    #  #  #  #     #  #####");
+                self.print("  #     #     #     # # # #  #     #  #     #");
+                self.print("  #     #     #     #   #    #     #  #     #");
+                self.print("  —— 2019 年的第一个 commit 还藏在仓库里。");
+            }
+            "miao" => {
+                let on = crate::ckernel::secret_toggle(crate::ckernel::SECRET_CAT);
+                self.print(if on != 0 { "一只猫跳上了桌面。" } else { "猫跑掉了。" });
             }
             "ps" => {
-                self.print("  PID  CORE  STATE  NAME");
-                self.print("    1     0  run    init");
-                self.print("    2     1  run    compositor");
-                self.print("    3     2  run    shell");
+                self.print("  PID  PRIO  STATE  NAME");
+                let n = crate::ckernel::task_count();
+                let mut i = 0;
+                while i < n {
+                    let mut b = [0u8; 72];
+                    let mut l = 0usize;
+                    l += hw::num2(&mut b[l..], i as u32 + 1, 2);
+                    for c in "   ".bytes() { b[l] = c; l += 1; }
+                    l += hw::num2(&mut b[l..], crate::ckernel::task_prio(i), 1);
+                    for c in "   ".bytes() { b[l] = c; l += 1; }
+                    for c in crate::ckernel::task_state_name(crate::ckernel::task_state(i)).bytes() {
+                        if l < 58 { b[l] = c; l += 1; }
+                    }
+                    for c in "  ".bytes() { b[l] = c; l += 1; }
+                    for c in crate::ckernel::task_name(i).bytes() { if l < 70 { b[l] = c; l += 1; } }
+                    self.print(core::str::from_utf8_unchecked(&b[..l]));
+                    i += 1;
+                }
             }
             "free" => {
-                self.print("内存由 UEFI 固件池管理。");
-                self.print("精确数值请参阅 UEFI 内存映射。");
+                let hs = crate::ckernel::heap_stats();
+                let mut b = [0u8; 80];
+                let mut l = 0usize;
+                for c in "内核堆可用 ".bytes() { b[l] = c; l += 1; }
+                l += hw::num2(&mut b[l..], (hs.free_bytes / 1024) as u32, 1);
+                for c in " KiB / ".bytes() { b[l] = c; l += 1; }
+                l += hw::num2(&mut b[l..], (hs.total / 1024) as u32, 1);
+                for c in " KiB（C 内存管理器）".bytes() { b[l] = c; l += 1; }
+                self.print(core::str::from_utf8_unchecked(&b[..l]));
             }
             "date" => {
                 match hw::get_time() {
@@ -534,6 +493,10 @@ impl Terminal {
                 self.print("appstore get <应用> <键>");
                 self.print("appstore set <应用> <键> <值>");
                 self.print("appstore del <应用> <键>");
+            }
+            "about" => {
+                self.print("打开关于本机");
+                return AppAction::OpenApp(AppId::About);
             }
             "exit" => return AppAction::Close,
             _ => {
@@ -1046,12 +1009,12 @@ unsafe fn draw_settings(s: &mut Settings, g: &Gfx, x: i32, y: i32, w: i32, h: i3
         }
         1 => {
             g.text(cx, cy, "应用权限", rgb(36, 42, 58), 2);
-            g.text(cx, cy + 36, "按应用控制存储、通知与网络", rgb(132, 140, 158), 1);
+            g.text(cx, cy + 36, "按应用控制存储、通知与离线资源", rgb(132, 140, 158), 1);
             let apps = ["终端", "文件", "设置", "天气", "商店", "关于本机"];
             g.text(cx, cy + 68, "应用", rgb(150, 158, 176), 1);
             g.text(cx + 150, cy + 68, "存储", rgb(150, 158, 176), 1);
             g.text(cx + 250, cy + 68, "通知", rgb(150, 158, 176), 1);
-            g.text(cx + 340, cy + 68, "网络", rgb(150, 158, 176), 1);
+            g.text(cx + 340, cy + 68, "离线", rgb(150, 158, 176), 1);
             let mut i = 0;
             while i < 6 {
                 let ry = cy + 92 + i as i32 * 34;
@@ -1068,7 +1031,7 @@ unsafe fn draw_settings(s: &mut Settings, g: &Gfx, x: i32, y: i32, w: i32, h: i3
         }
         2 => {
             g.text(cx, cy, "软件更新", rgb(36, 42, 58), 2);
-            g.text(cx, cy + 34, "当前版本 1.2.6 · GitHub Releases 在线检测", rgb(132, 140, 158), 1);
+            g.text(cx, cy + 34, "当前版本 1.2.7 · 离线 .updpkg 更新", rgb(132, 140, 158), 1);
             let by = cy + 58;
             btn(g, cx, by, 140, 34, "检查更新 (C)", true);
             let can_dl = s.update_state == 2;
@@ -1076,7 +1039,7 @@ unsafe fn draw_settings(s: &mut Settings, g: &Gfx, x: i32, y: i32, w: i32, h: i3
             let status = match s.update_state {
                 1 => "已是最新版本",
                 2 => "发现新版本，可下载并安装",
-                3 => "检查失败：无网络或固件未提供 HTTP/TLS",
+                3 => "检查失败：\\updates 中没有可用更新包",
                 4 => "更新已写入，重启后生效",
                 _ => "尚未检查更新",
             };
@@ -1130,8 +1093,8 @@ unsafe fn draw_settings(s: &mut Settings, g: &Gfx, x: i32, y: i32, w: i32, h: i3
                 }
             }
             g.text(cx, cy + 308, core::str::from_utf8_unchecked(&dev[..dl]), rgb(118, 128, 148), 1);
-            g.text(cx, cy + 334, "在线检测 GitHub Releases", rgb(150, 158, 176), 1);
-            g.text(cx, cy + 356, "离线回退 \\updates\\latest.json", rgb(150, 158, 176), 1);
+            g.text(cx, cy + 334, "离线检测：\\updates\\*.updpkg", rgb(150, 158, 176), 1);
+            g.text(cx, cy + 356, "网络模块已移除，不再访问 GitHub", rgb(150, 158, 176), 1);
             g.text(cx, cy + 378, "更新只替换内核文件，用户数据保留", rgb(150, 158, 176), 1);
             if s.msg_len > 0 {
                 let m = core::str::from_utf8_unchecked(&s.msg[..s.msg_len]);
@@ -1283,18 +1246,24 @@ unsafe fn draw_store(s: &mut Store, g: &Gfx, x: i32, y: i32, w: i32, h: i32) {
     }
 }
 
+static mut ABOUT_CLICKS: u32 = 0;
+
 unsafe fn draw_about(g: &Gfx, x: i32, y: i32, w: i32, h: i32) {
+    if crate::ckernel::secret_active(crate::ckernel::SECRET_ORIGIN) {
+        draw_about_origin(g, x, y, w, h);
+        return;
+    }
     let cx = x + w / 2;
     let lx = cx - 48;
     let ly = y + 44;
     g.round_rect(lx - 6, ly - 6, 108, 108, 24, rgb(16, 26, 58), 40);
     g.blit_rgba(lx, ly, 96, 96, &crate::logo::LOGO_RGBA, crate::logo::LOGO_SIZE as i32, crate::logo::LOGO_SIZE as i32);
     g.big_text(cx - 40, y + 138, "HYWOS", rgb(28, 36, 56), 255);
-    g.text_center(cx, y + 190, "混合内核桌面版 · 版本 1.2.6", rgb(108, 118, 140), 1);
+    g.text_center(cx, y + 190, "C/C++ 内核桌面版 · 版本 1.2.7", rgb(108, 118, 140), 1);
     let vx = x + 22 + 40;
     let mut ry = y + 212;
     g.text(x + 22, ry, "内核", rgb(68, 78, 98), 1);
-    g.text(vx, ry, "HYWOS Kernel 1.2.6（C/C++ 混合内核 + Rust UI）", rgb(68, 78, 98), 1);
+    g.text(vx, ry, "HYWOS Kernel 1.2.7（C/C++ 内核 + Rust UI）", rgb(68, 78, 98), 1);
     ry += 19;
     g.text(x + 22, ry, "架构", rgb(68, 78, 98), 1);
     let mut ab = [0u8; 64];
@@ -1312,27 +1281,8 @@ unsafe fn draw_about(g: &Gfx, x: i32, y: i32, w: i32, h: i32) {
     g.text(x + 22, ry, "音频", rgb(68, 78, 98), 1);
     g.text(vx, ry, crate::kernel::audio_name(), rgb(68, 78, 98), 1);
     ry += 19;
-    g.text(x + 22, ry, "网卡", rgb(68, 78, 98), 1);
-    let nic = crate::kernel::net_info();
-    let mut nb = [0u8; 64];
-    let mut nl = 0usize;
-    if nic.present {
-        for c in nic.name.bytes() { if nl < 20 { nb[nl] = c; nl += 1; } }
-        for c in " · MAC ".as_bytes() { nb[nl] = *c; nl += 1; }
-        let mut k = 0;
-        while k < 6 {
-            let hi = nic.mac[k] >> 4;
-            let lo = nic.mac[k] & 0xf;
-            nb[nl] = if hi < 10 { b'0' + hi } else { b'a' + hi - 10 }; nl += 1;
-            nb[nl] = if lo < 10 { b'0' + lo } else { b'a' + lo - 10 }; nl += 1;
-            if k < 5 { nb[nl] = b':'; nl += 1; }
-            k += 1;
-        }
-    } else {
-        let txt = if crate::hw::net().present { "UEFI SNP（固件网络栈）" } else { "未发现网卡" };
-        for c in txt.bytes() { nb[nl] = c; nl += 1; }
-    }
-    g.text(vx, ry, core::str::from_utf8_unchecked(&nb[..nl]), rgb(68, 78, 98), 1);
+    g.text(x + 22, ry, "网络", rgb(68, 78, 98), 1);
+    g.text(vx, ry, "模块已移除 · 应用保留离线界面", rgb(68, 78, 98), 1);
     ry += 19;
     g.text(x + 22, ry, "特权", rgb(68, 78, 98), 1);
     g.text(vx, ry, "Ring0 内核 · Ring3 用户态 · 双页表", rgb(68, 78, 98), 1);
@@ -1353,6 +1303,17 @@ unsafe fn draw_about(g: &Gfx, x: i32, y: i32, w: i32, h: i32) {
     for ch in " 个逻辑处理器".as_bytes().iter() { b[l] = *ch; l += 1; }
     let _ = h;
     g.text(vx, ry, core::str::from_utf8_unchecked(&b[..l]), rgb(68, 78, 98), 1);
+}
+
+unsafe fn draw_about_origin(g: &Gfx, x: i32, y: i32, w: i32, h: i32) {
+    g.rect(x, y + HEADER_H, w, h - HEADER_H, rgb(8, 10, 18), 255);
+    g.big_text(x + 44, y + HEADER_H + 34, "ORIGIN", rgb(190, 220, 255), 255);
+    g.text(x + 48, y + HEADER_H + 112, "彩蛋 5/5 · 原点", rgb(110, 190, 255), 1);
+    g.text(x + 48, y + HEADER_H + 150, "2019 年，一个空文件夹。", rgb(178, 190, 212), 1);
+    g.text(x + 48, y + HEADER_H + 176, "2026 年，它有了自己的 C/C++ 内核和 Rust 桌面。", rgb(178, 190, 212), 1);
+    g.text(x + 48, y + HEADER_H + 216, "MEMZ-LMXDG · 仍在前行", rgb(236, 216, 160), 1);
+    g.text(x + 48, y + HEADER_H + 262, "点击窗口任意位置返回", rgb(120, 132, 154), 1);
+    g.rect(x + 48, y + HEADER_H + 240, 240, 1, rgb(60, 80, 110), 180);
 }
 
 fn draw_generic(g: &Gfx, id: AppId, x: i32, y: i32, w: i32, h: i32) {
@@ -1599,6 +1560,20 @@ pub unsafe fn click(st: &mut AppState, id: AppId, mx: i32, my: i32, x: i32, y: i
                 return AppAction::None;
             }
         }
+        AppId::About => {
+            if crate::ckernel::secret_active(crate::ckernel::SECRET_ORIGIN) {
+                let _ = crate::ckernel::secret_disable(crate::ckernel::SECRET_ORIGIN);
+                return AppAction::None;
+            }
+            if ly > 170 && ly < 214 && lx > 80 && lx < w - 80 {
+                ABOUT_CLICKS += 1;
+                if ABOUT_CLICKS >= 7 {
+                    ABOUT_CLICKS = 0;
+                    let _ = crate::ckernel::secret_enable(crate::ckernel::SECRET_ORIGIN);
+                }
+            }
+            return AppAction::None;
+        }
         _ => {}
     }
     AppAction::None
@@ -1743,7 +1718,7 @@ unsafe fn do_check_update(s: &mut Settings) {
     match crate::updater::check_update() {
         crate::updater::Check::Latest(_a, _b, _c) => {
             s.update_state = 1;
-            set_update_msg(s, true, "已是最新版本 1.2.6");
+            set_update_msg(s, true, "已是最新版本 1.2.7");
         }
         crate::updater::Check::Available(r) => {
             s.release = r;
@@ -1759,7 +1734,7 @@ unsafe fn do_check_update(s: &mut Settings) {
         }
         crate::updater::Check::Error(_e) => {
             s.update_state = 3;
-            set_update_msg(s, false, "检查失败：无网络或固件未提供 HTTP/TLS");
+            set_update_msg(s, false, "检查失败：\\updates 中没有可用更新包");
         }
     }
 }
@@ -1809,7 +1784,7 @@ unsafe fn do_download_update(s: &mut Settings) {
         10 => "该版本没有 .updpkg 更新包",
         11 => "本地更新包读取失败",
         12 => "更新包保存到本地失败",
-        _ => "网络下载失败，请检查连接",
+        _ => "本地更新包不可用",
     };
     set_update_msg(s, code == 0, msg);
 }

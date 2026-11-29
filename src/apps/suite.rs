@@ -318,15 +318,8 @@ impl Suite {
                 cat(&mut m2, &mut l2, " MB");
                 g.text(cx + 12, top + 50, core::str::from_utf8_unchecked(&m2[..l2]), SUB, 1);
             } else if i == 4 {
-                let nic = crate::kernel::net_info();
-                let nm = match nic.kind {
-                    1 => "e1000",
-                    2 => "RTL8139",
-                    3 => "virtio-net",
-                    _ => "未发现",
-                };
-                g.text(cx + 12, top + 30, nm, TXT, 1);
-                g.text(cx + 12, top + 50, if nic.present { if nic.link { "链路 已连接" } else { "链路 断开" } } else { "固件 SNP" }, SUB, 1);
+                g.text(cx + 12, top + 30, "已移除", TXT, 1);
+                g.text(cx + 12, top + 50, "应用保留离线界面", SUB, 1);
             } else {
                 g.text(cx + 12, top + 34, core::str::from_utf8_unchecked(&b[..l]), if i == 3 { GREEN } else { TXT }, 2);
             }
@@ -649,45 +642,15 @@ impl Suite {
         if ch == 13 {
             self.editing = false;
             if self.url_len == 0 { return true; }
-            let u = core::str::from_utf8_unchecked(&self.url[..self.url_len]);
-            let mut buf = [0u8; 1600];
-            let is_http = u.starts_with("http://");
-            let is_https = u.starts_with("https://");
-            if is_http {
-                match crate::netstack::http_get(u, &mut buf) {
-                    Some(n) => {
-                        self.page_len = 0;
-                        let mut k = 0;
-                        while k < n && k < 1500 {
-                            let c = buf[k];
-                            if c == b'\r' { k += 1; continue; }
-                            self.page[self.page_len] = if c < 0x20 && c != b'\n' { b' ' } else { c };
-                            self.page_len += 1;
-                            k += 1;
-                        }
-                        self.msg("页面已加载（自研 TCP/IP）", true);
-                    }
-                    None => self.msg("自研 TCP/IP 请求失败：检查 DHCP/网关/DNS", false),
+            let _u = core::str::from_utf8_unchecked(&self.url[..self.url_len]);
+            self.page_len = 0;
+            for c in "HYWOS 浏览器\n\n网络模块已在 1.2.7 移除。\n\n本地页面、离线笔记与已安装应用仍可使用。\n在线网址访问不可用。\n".bytes() {
+                if self.page_len < self.page.len() {
+                    self.page[self.page_len] = c;
+                    self.page_len += 1;
                 }
-            } else if is_https {
-                match crate::http::get(u, &mut buf) {
-                    Ok(n) => {
-                        self.page_len = 0;
-                        let mut k = 0;
-                        while k < n && k < 1500 {
-                            let c = buf[k];
-                            if c == b'\r' { k += 1; continue; }
-                            self.page[self.page_len] = if c < 0x20 && c != b'\n' { b' ' } else { c };
-                            self.page_len += 1;
-                            k += 1;
-                        }
-                        self.msg("页面已加载（固件 HTTPS）", true);
-                    }
-                    Err(_) => self.msg("固件 HTTPS 不可用；请使用 http:// 地址", false),
-                }
-            } else {
-                self.msg("请输入 http:// 或 https:// 地址", false);
             }
+            self.msg("网络模块已移除，已返回离线页面", false);
             return true;
         }
         if ch == 8 || scan == 0x17 {
@@ -1637,8 +1600,8 @@ unsafe fn seed_home() {
     let seeds = [
         ("\\home\\user\\Notes\\welcome.txt", "欢迎使用 HYWOS 备忘录\nCtrl+S 保存，Enter 换行。\n"),
         ("\\home\\user\\Contacts\\contacts.txt", "HYWOS 支持|10086|support@hywos.local\n"),
-        ("\\home\\user\\Messages\\threads.txt", "系统|欢迎使用 HYWOS 1.2.6 信息|--:--\n"),
-        ("\\home\\user\\Mail\\inbox.txt", "HYWOS 团队|欢迎使用 1.2.6|--:--\n"),
+        ("\\home\\user\\Messages\\threads.txt", "系统|欢迎使用 HYWOS 1.2.7 信息|--:--\n"),
+        ("\\home\\user\\Mail\\inbox.txt", "HYWOS 团队|欢迎使用 1.2.7|--:--\n"),
     ];
     let mut i = 0;
     while i < seeds.len() {

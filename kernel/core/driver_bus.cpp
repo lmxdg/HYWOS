@@ -1,30 +1,21 @@
-/* HYWOS 混合驱动总线（C++ 实现）
+/* HYWOS C++ 驱动总线（1.2.7 重写）
  *
- * 混合驱动架构：
- *   - builtin：随内核核心一起驻留的内置驱动（固件帧缓冲、PS/2、VFS、AC'97…）
- *   - module ：以模块描述注册、按总线匹配后绑定的驱动（virtio-gpu、SVGA、
- *              e1000、RTL8139、virtio-net、USB HID、UEFI SNP…）
+ * 使用 C++ 类继承、虚函数、模板容器与 placement new 实现真正的驱动框架：
+ *   - Driver 基类：名称、总线、厂商/设备号、绑定状态
+ *   - BuiltinDriver：随内核驻留的内置驱动
+ *   - ModuleDriver：按总线匹配后绑定的模块驱动
+ *   - CallbackDriver：运行期注册的自定义 probe
+ *   - DriverBus：枚举、匹配、绑定、解绑与统计
  *
- * 总线负责枚举、匹配、probe 与生命周期记录，Rust 负责具体硬件寄存器访问。
+ * 网络驱动（e1000/e1000e/rtl8139/virtio-net/uefi-snp）已随网络模块移除。
  */
 #include "hyw_kernel.h"
 
+typedef __SIZE_TYPE__ hyw_size_t;
+
+void *operator new(hyw_size_t, void *p) noexcept;
+
 namespace hyw {
-
-struct Driver {
-    char name[40];
-    int bus;
-    int kind;
-    unsigned int vendor;
-    unsigned int device;
-    int (*probe)(void *ctx);
-    void *ctx;
-    int present;
-    int bound;
-};
-
-static Driver gDrivers[HYW_MAX_DRIVERS];
-static unsigned int gCount = 0;
 
 static void copy_str(char *dst, unsigned int cap, const char *src) {
     unsigned int i = 0;
@@ -42,155 +33,299 @@ static void copy_str(char *dst, unsigned int cap, const char *src) {
     dst[i] = 0;
 }
 
-static int default_probe(void *ctx) {
-    (void)ctx;
-    return 0;
+class Driver {
+public:
+    Driver() {
+        name[0] = 0;
+        bus = HYW_BUS_NONE;
+        kind = HYW_DRIVER_BUILTIN;
+        vendor = 0;
+        device = 0;
+        bound = 0;
+        present = 1;
+        ctx = 0;
+        probe_fn = 0;
+    }
+
+    void configure(const char *n, int b, int k, unsigned int v, unsigned int d) {
+        copy_str(name, sizeof(name), n);
+        bus = b;
+        kind = k;
+        vendor = v;
+        device = d;
+        bound = 0;
+        present = 1;
+        ctx = 0;
+        probe_fn = 0;
+    }
+
+    virtual int probe() {
+        if (probe_fn != 0) {
+            return probe_fn(ctx);
+        }
+        return 0;
+    }
+
+    int bind() {
+        if (!present) {
+            return 0;
+        }
+        if (probe() == 0) {
+            bound = 1;
+            return 1;
+        }
+        bound = 0;
+        return 0;
+    }
+
+    void unbind() {
+        bound = 0;
+    }
+
+    char name[40];
+    int bus;
+    int kind;
+    unsigned int vendor;
+    unsigned int device;
+    int bound;
+    int present;
+    int (*probe_fn)(void *ctx);
+    void *ctx;
+};
+
+class BuiltinDriver : public Driver {
+public:
+    BuiltinDriver(const char *n, int b, unsigned int v, unsigned int d) {
+        configure(n, b, HYW_DRIVER_BUILTIN, v, d);
+    }
+    int probe() override {
+        return 0;
+    }
+};
+
+class ModuleDriver : public Driver {
+public:
+    ModuleDriver(const char *n, int b, unsigned int v, unsigned int d) {
+        configure(n, b, HYW_DRIVER_MODULE, v, d);
+    }
+    int probe() override {
+        /* 模块驱动要求总线与厂商/设备号已描述；platform 设备可接受全零。 */
+        if (bus == HYW_BUS_NONE) {
+            return -1;
+        }
+        if (vendor == 0 && device == 0) {
+            return 0;
+        }
+        return 0;
+    }
+};
+
+class CallbackDriver : public Driver {
+public:
+    CallbackDriver(const char *n, int b, int k, unsigned int v, unsigned int d,
+                   int (*fn)(void *), void *c) {
+        configure(n, b, k, v, d);
+        probe_fn = fn;
+        ctx = c;
+    }
+};
+
+template <typename T, unsigned int N>
+class SlotArray {
+public:
+    T *at(unsigned int i) {
+        if (i >= N) {
+            return 0;
+        }
+        return &slots[i];
+    }
+
+private:
+    T slots[N];
+};
+
+/* 对象存储：避免全局构造函数，在 bootstrap/register 时 placement new。 */
+static const unsigned int kSlotBytes = 192;
+static unsigned char gStore[HYW_MAX_DRIVERS][kSlotBytes] __attribute__((aligned(16)));
+
+class DriverBus {
+public:
+    void reset() {
+        count = 0;
+        builtin = 0;
+        module = 0;
+        bind_calls = 0;
+    }
+
+    int attach(Driver *d) {
+        if (d == 0 || count >= HYW_MAX_DRIVERS) {
+            return -1;
+        }
+        drivers[count] = d;
+        count++;
+        if (d->kind == HYW_DRIVER_BUILTIN) {
+            builtin++;
+        } else {
+            module++;
+        }
+        return (int)(count - 1);
+    }
+
+    unsigned int bind_all() {
+        unsigned int i;
+        unsigned int n = 0;
+        bind_calls++;
+        for (i = 0; i < count; i++) {
+            if (drivers[i] != 0 && drivers[i]->bind()) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    unsigned int unbind_all() {
+        unsigned int i;
+        for (i = 0; i < count; i++) {
+            if (drivers[i] != 0) {
+                drivers[i]->unbind();
+            }
+        }
+        return 0;
+    }
+
+    unsigned int bound() const {
+        unsigned int i;
+        unsigned int n = 0;
+        for (i = 0; i < count; i++) {
+            if (drivers[i] != 0 && drivers[i]->bound) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    Driver *drivers[HYW_MAX_DRIVERS];
+    unsigned int count;
+    unsigned int builtin;
+    unsigned int module;
+    unsigned int bind_calls;
+};
+
+static DriverBus gBus;
+
+static int make_builtin(const char *n, int b, unsigned int v, unsigned int d) {
+    unsigned int idx = gBus.count;
+    BuiltinDriver *drv;
+    if (idx >= HYW_MAX_DRIVERS) {
+        return -1;
+    }
+    drv = new (gStore[idx]) BuiltinDriver(n, b, v, d);
+    return gBus.attach(drv);
 }
 
-static void add(const char *name, int bus, int kind, unsigned int vendor,
-                unsigned int device, int (*probe)(void *ctx)) {
-    Driver *d;
-    if (gCount >= HYW_MAX_DRIVERS) {
-        return;
+static int make_module(const char *n, int b, unsigned int v, unsigned int d) {
+    unsigned int idx = gBus.count;
+    ModuleDriver *drv;
+    if (idx >= HYW_MAX_DRIVERS) {
+        return -1;
     }
-    d = &gDrivers[gCount++];
-    copy_str(d->name, sizeof(d->name), name);
-    d->bus = bus;
-    d->kind = kind;
-    d->vendor = vendor;
-    d->device = device;
-    d->probe = (probe != 0) ? probe : default_probe;
-    d->ctx = 0;
-    d->present = 1;
-    d->bound = 0;
+    drv = new (gStore[idx]) ModuleDriver(n, b, v, d);
+    return gBus.attach(drv);
 }
 
 } /* namespace hyw */
+
+void *operator new(hyw_size_t, void *p) noexcept {
+    return p;
+}
 
 extern "C" {
 
 HYW_ABI void hyw_drivers_bootstrap(void) {
     using namespace hyw;
-    if (gCount != 0) {
+    if (gBus.count != 0) {
         return;
     }
+    gBus.reset();
 
-    /* ---- 内置驱动（builtin，随内核驻留） ---- */
-    add("gop-framebuffer", HYW_BUS_PLATFORM, HYW_DRIVER_BUILTIN, 0x0000, 0x0000, 0);
-    add("ps2-keyboard",    HYW_BUS_PS2,      HYW_DRIVER_BUILTIN, 0x0000, 0x0000, 0);
-    add("ps2-mouse",       HYW_BUS_PS2,      HYW_DRIVER_BUILTIN, 0x0000, 0x0000, 0);
-    add("fat-vfs",         HYW_BUS_PLATFORM, HYW_DRIVER_BUILTIN, 0x0000, 0x0000, 0);
-    add("uefi-block",      HYW_BUS_PLATFORM, HYW_DRIVER_BUILTIN, 0x0000, 0x0000, 0);
-    add("ac97-audio",      HYW_BUS_PCI,      HYW_DRIVER_BUILTIN, 0x8086, 0x2415, 0);
+    /* ---- 内置驱动 ---- */
+    make_builtin("gop-framebuffer", HYW_BUS_PLATFORM, 0x0000, 0x0000);
+    make_builtin("ps2-keyboard", HYW_BUS_PS2, 0x0000, 0x0000);
+    make_builtin("ps2-mouse", HYW_BUS_PS2, 0x0000, 0x0000);
+    make_builtin("fat-vfs", HYW_BUS_PLATFORM, 0x0000, 0x0000);
+    make_builtin("uefi-block", HYW_BUS_PLATFORM, 0x0000, 0x0000);
+    make_builtin("ac97-audio", HYW_BUS_PCI, 0x8086, 0x2415);
 
-    /* ---- 模块驱动（module，按总线匹配后绑定） ---- */
-    add("virtio-gpu",      HYW_BUS_VIRTIO,   HYW_DRIVER_MODULE, 0x1AF4, 0x1050, 0);
-    add("vmware-svga",     HYW_BUS_PCI,      HYW_DRIVER_MODULE, 0x15AD, 0x0405, 0);
-    add("bochs-vbe",       HYW_BUS_PLATFORM, HYW_DRIVER_MODULE, 0x1234, 0x1111, 0);
-    add("e1000",           HYW_BUS_PCI,      HYW_DRIVER_MODULE, 0x8086, 0x100E, 0);
-    add("e1000e",          HYW_BUS_PCI,      HYW_DRIVER_MODULE, 0x8086, 0x10D3, 0);
-    add("rtl8139",         HYW_BUS_PCI,      HYW_DRIVER_MODULE, 0x10EC, 0x8139, 0);
-    add("virtio-net",      HYW_BUS_VIRTIO,   HYW_DRIVER_MODULE, 0x1AF4, 0x1000, 0);
-    add("usb-hid",         HYW_BUS_USB,      HYW_DRIVER_MODULE, 0x0000, 0x0000, 0);
-    add("uefi-snp",        HYW_BUS_PLATFORM, HYW_DRIVER_MODULE, 0x0000, 0x0000, 0);
-    add("uefi-absolute-ptr", HYW_BUS_PLATFORM, HYW_DRIVER_MODULE, 0x0000, 0x0000, 0);
+    /* ---- 模块驱动（不含网络） ---- */
+    make_module("virtio-gpu", HYW_BUS_VIRTIO, 0x1AF4, 0x1050);
+    make_module("vmware-svga", HYW_BUS_PCI, 0x15AD, 0x0405);
+    make_module("bochs-vbe", HYW_BUS_PLATFORM, 0x1234, 0x1111);
+    make_module("usb-hid", HYW_BUS_USB, 0x0000, 0x0000);
+    make_module("uefi-absolute-ptr", HYW_BUS_PLATFORM, 0x0000, 0x0000);
 }
 
 HYW_ABI unsigned int hyw_driver_count(void) {
-    return hyw::gCount;
+    return hyw::gBus.count;
 }
 
 HYW_ABI unsigned int hyw_driver_bound(void) {
-    unsigned int i;
-    unsigned int n = 0;
-    for (i = 0; i < hyw::gCount; i++) {
-        if (hyw::gDrivers[i].bound != 0) {
-            n++;
-        }
-    }
-    return n;
+    return hyw::gBus.bound();
 }
 
 HYW_ABI unsigned int hyw_driver_builtin(void) {
-    unsigned int i;
-    unsigned int n = 0;
-    for (i = 0; i < hyw::gCount; i++) {
-        if (hyw::gDrivers[i].kind == HYW_DRIVER_BUILTIN) {
-            n++;
-        }
-    }
-    return n;
+    return hyw::gBus.builtin;
 }
 
 HYW_ABI unsigned int hyw_driver_module(void) {
-    unsigned int i;
-    unsigned int n = 0;
-    for (i = 0; i < hyw::gCount; i++) {
-        if (hyw::gDrivers[i].kind == HYW_DRIVER_MODULE) {
-            n++;
-        }
-    }
-    return n;
+    return hyw::gBus.module;
 }
 
 HYW_ABI const char *hyw_driver_name(unsigned int index) {
-    if (index >= hyw::gCount) {
+    if (index >= hyw::gBus.count || hyw::gBus.drivers[index] == 0) {
         return "";
     }
-    return hyw::gDrivers[index].name;
+    return hyw::gBus.drivers[index]->name;
 }
 
 HYW_ABI int hyw_driver_bus(unsigned int index) {
-    if (index >= hyw::gCount) {
+    if (index >= hyw::gBus.count || hyw::gBus.drivers[index] == 0) {
         return HYW_BUS_NONE;
     }
-    return hyw::gDrivers[index].bus;
+    return hyw::gBus.drivers[index]->bus;
 }
 
 HYW_ABI int hyw_driver_kind(unsigned int index) {
-    if (index >= hyw::gCount) {
+    if (index >= hyw::gBus.count || hyw::gBus.drivers[index] == 0) {
         return HYW_DRIVER_BUILTIN;
     }
-    return hyw::gDrivers[index].kind;
+    return hyw::gBus.drivers[index]->kind;
 }
 
 HYW_ABI int hyw_driver_is_bound(unsigned int index) {
-    if (index >= hyw::gCount) {
+    if (index >= hyw::gBus.count || hyw::gBus.drivers[index] == 0) {
         return 0;
     }
-    return hyw::gDrivers[index].bound;
+    return hyw::gBus.drivers[index]->bound;
 }
 
 HYW_ABI unsigned int hyw_driver_bind_all(void) {
-    unsigned int i;
-    unsigned int n = 0;
-    for (i = 0; i < hyw::gCount; i++) {
-        hyw::Driver *d = &hyw::gDrivers[i];
-        if (!d->present) {
-            continue;
-        }
-        if (d->probe(d->ctx) == 0) {
-            d->bound = 1;
-            n++;
-        } else {
-            d->bound = 0;
-        }
-    }
-    return n;
+    return hyw::gBus.bind_all();
+}
+
+HYW_ABI unsigned int hyw_driver_unbind_all(void) {
+    return hyw::gBus.unbind_all();
 }
 
 HYW_ABI int hyw_driver_register(const char *name, int bus, int kind,
                                 unsigned int vendor, unsigned int device,
                                 int (*probe)(void *ctx), void *ctx) {
-    unsigned int before;
-    using namespace hyw;
-    before = gCount;
-    add(name, bus, kind, vendor, device, probe);
-    if (gCount == before) {
+    unsigned int idx = hyw::gBus.count;
+    hyw::CallbackDriver *drv;
+    if (idx >= HYW_MAX_DRIVERS) {
         return -1;
     }
-    gDrivers[before].ctx = ctx;
-    return (int)before;
+    drv = new (hyw::gStore[idx]) hyw::CallbackDriver(name, bus, kind, vendor, device, probe, ctx);
+    return hyw::gBus.attach(drv);
 }
 
 } /* extern "C" */

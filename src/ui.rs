@@ -93,6 +93,11 @@ pub struct Ui {
     pub last_click_idx: i32,
     pub all_min: bool,
     pub control_center: bool,
+    pub egg_toast: u16,
+    pub egg_toast_text: [u8; 64],
+    pub egg_toast_len: usize,
+    pub egg_seen: u32,
+    pub egg_seq_pos: u8,
 }
 
 impl Ui {
@@ -136,6 +141,11 @@ impl Ui {
             last_click_idx: -1,
             all_min: false,
             control_center: false,
+            egg_toast: 0,
+            egg_toast_text: [0; 64],
+            egg_toast_len: 0,
+            egg_seen: 0,
+            egg_seq_pos: 0,
         };
         load_wallpaper();
         ui.wallpaper();
@@ -342,8 +352,7 @@ impl Ui {
         g.text_center(px + 80, py + 159, "重启", rgb(230, 240, 255), 1);
         g.round_rect(px + 160, py + 150, 140, 36, 8, rgb(140, 54, 54), 255);
         g.text_center(px + 230, py + 159, "关机", rgb(255, 235, 235), 1);
-        let net = if crate::net::info().present { "网络：已连接" } else { "网络：未连接" };
-        g.text(px + 18, py + 204, net, rgb(150, 168, 196), 1);
+        g.text(px + 18, py + 204, "网络：模块已移除", rgb(150, 168, 196), 1);
     }
 
     unsafe fn cc_click(&mut self) -> bool {
@@ -426,12 +435,12 @@ impl Ui {
             i += 1;
         }
 
-        let net = hw::net();
-        let ncol = if net.present { rgb(120, 220, 180) } else { rgb(150, 130, 140) };
+        let ncol = rgb(150, 130, 140);
         g.ring(w - 190, cy, 8, 2, ncol, 220);
         g.line(w - 184, cy - 4, w - 176, cy - 4, ncol, 220);
         g.line(w - 184, cy, w - 177, cy, ncol, 220);
         g.line(w - 184, cy + 4, w - 178, cy + 4, ncol, 220);
+        g.line(w - 191, cy + 7, w - 181, cy - 7, rgb(214, 150, 150), 230);
 
         g.round_rect(w - 166, cy - 6, 6, 12, 1, rgb(210, 220, 236), 220);
         g.tri(w - 159, cy - 4, w - 159, cy + 4, w - 153, cy + 7, rgb(210, 220, 236), 220);
@@ -633,7 +642,7 @@ impl Ui {
         if self.hover == 201 { g.round_rect(px2 - 6, by + 4, 34, 28, 6, rgb(255, 255, 255), 26); }
         g.round_rect(px2 + 2, by + 10, 16, 14, 2, rgb(214, 222, 236), 230);
         g.rect(px2 + 8, by + 7, 4, 3, rgb(214, 222, 236), 230);
-        g.text_center(px + pw / 2, py + ph - 4, "HYWOS 1.2.6", rgb(120, 130, 148), 1);
+        g.text_center(px + pw / 2, py + ph - 4, "HYWOS 1.2.7", rgb(120, 130, 148), 1);
     }
 
     unsafe fn draw_desk_icons(&self) {
@@ -853,6 +862,10 @@ impl Ui {
     pub unsafe fn tick(&mut self) -> bool {
         self.frame += 1;
         apps::TICK = self.frame;
+        crate::ckernel::tick();
+        if self.egg_toast > 0 {
+            self.egg_toast -= 1;
+        }
         let w = self.w();
         let h = self.h();
         self.input.poll(w, h);
@@ -1040,6 +1053,29 @@ impl Ui {
         }
         let desktop = !open_any && !self.launchpad;
         while let Some((scan, ch)) = read_key() {
+            if crate::ckernel::secret_active(crate::ckernel::SECRET_MATRIX) {
+                if scan == 0x10 || scan == 0x01 {
+                    let _ = crate::ckernel::secret_disable(crate::ckernel::SECRET_MATRIX);
+                }
+                continue;
+            }
+            if desktop {
+                let seq: [u16; 4] = [0x23, 0x15, 0x18, 0x1f];
+                let pos = self.egg_seq_pos as usize;
+                if scan == seq[pos.min(3)] {
+                    if pos + 1 >= 4 {
+                        let _ = crate::ckernel::secret_toggle(crate::ckernel::SECRET_RAINBOW);
+                        self.egg_seq_pos = 0;
+                        if !crate::ckernel::secret_active(crate::ckernel::SECRET_RAINBOW) {
+                            self.toast("极光光谱已收起");
+                        }
+                    } else {
+                        self.egg_seq_pos += 1;
+                    }
+                    continue;
+                }
+                self.egg_seq_pos = if scan == seq[0] { 1 } else { 0 };
+            }
             if scan == 0x5b {
                 self.launchpad = !self.launchpad;
                 self.lp_t = 0;
@@ -1147,6 +1183,8 @@ impl Ui {
             }
         }
 
+        self.egg_watch();
+
         match action {
             AppAction::Close => self.close_window(FOCUS),
             AppAction::Screenshot => {
@@ -1177,6 +1215,7 @@ impl Ui {
                 let ng = crate::gfx::rescale(&self.g, s as u32);
                 *self = Ui::new(ng);
             }
+            AppAction::OpenApp(id) => self.open_app(id),
             _ => {}
         }
 
@@ -1209,6 +1248,119 @@ if self.control_center { self.draw_cc(); }
         }
         if self.launchpad {
             self.draw_start();
+        }
+        self.draw_eggs();
+    }
+
+    fn toast(&mut self, s: &str) {
+        let b = &mut self.egg_toast_text;
+        let mut n = 0usize;
+        for c in s.bytes() {
+            if n + 1 < b.len() {
+                b[n] = c;
+                n += 1;
+            }
+        }
+        self.egg_toast_len = n;
+        self.egg_toast = 150;
+    }
+
+    unsafe fn egg_watch(&mut self) {
+        let texts = [
+            "彩蛋 1/5 · 数字雨",
+            "彩蛋 2/5 · 旧日签名",
+            "彩蛋 3/5 · 桌面来客",
+            "彩蛋 4/5 · 极光光谱",
+            "彩蛋 5/5 · 原点",
+        ];
+        let mut id = 0u32;
+        while id < 5 {
+            let bit = 1u32 << id;
+            let on = crate::ckernel::secret_active(id);
+            if on && (self.egg_seen & bit) == 0 {
+                self.egg_seen |= bit;
+                self.toast(texts[id as usize]);
+            } else if !on && (self.egg_seen & bit) != 0 {
+                self.egg_seen &= !bit;
+            }
+            id += 1;
+        }
+    }
+
+    unsafe fn draw_eggs(&self) {
+        let g = &self.g;
+        let w = g.w as i32;
+        let h = g.h as i32;
+        if crate::ckernel::secret_active(crate::ckernel::SECRET_RAINBOW) {
+            let cols = [
+                rgb(255, 92, 92), rgb(255, 160, 80), rgb(255, 228, 96),
+                rgb(104, 226, 132), rgb(88, 196, 255), rgb(128, 132, 255),
+                rgb(206, 116, 255),
+            ];
+            let bw = (w / 7).max(1);
+            let mut i = 0;
+            while i < 7 {
+                g.rect(i * bw, TB_H, bw, 4, cols[i as usize], 220);
+                g.rect(i * bw, h - 4, bw, 4, cols[i as usize], 150);
+                i += 1;
+            }
+        }
+        if crate::ckernel::secret_active(crate::ckernel::SECRET_CAT) {
+            let cx = w - 96;
+            let cy = h - 96;
+            let wag = ((self.frame / 8) % 2) as i32 * 7;
+            g.line(cx + 44, cy + 26, cx + 80, cy + 4 + wag, rgb(238, 160, 70), 255);
+            g.line(cx + 44, cy + 30, cx + 78, cy + 10 + wag, rgb(214, 134, 58), 255);
+            g.round_rect(cx + 8, cy + 4, 44, 34, 15, rgb(240, 168, 78), 255);
+            g.circle(cx - 4, cy - 10, 28, rgb(248, 182, 96), 255);
+            g.tri(cx - 26, cy - 18, cx - 14, cy - 48, cx - 4, cy - 20, rgb(248, 182, 96), 255);
+            g.tri(cx + 6, cy - 22, cx + 16, cy - 50, cx + 26, cy - 18, rgb(248, 182, 96), 255);
+            g.circle(cx - 14, cy - 14, 4, rgb(36, 34, 44), 255);
+            g.circle(cx + 6, cy - 14, 4, rgb(36, 34, 44), 255);
+            g.tri(cx - 8, cy - 6, cx, cy + 2, cx + 8, cy - 6, rgb(220, 108, 108), 255);
+            g.line(cx - 20, cy + 2, cx - 44, cy - 2, rgb(255, 236, 210), 230);
+            g.line(cx - 20, cy + 8, cx - 44, cy + 12, rgb(255, 236, 210), 230);
+            g.line(cx + 16, cy + 2, cx + 40, cy - 2, rgb(255, 236, 210), 230);
+            g.line(cx + 16, cy + 8, cx + 40, cy + 12, rgb(255, 236, 210), 230);
+            g.round_rect(cx - 24, cy - 76, 58, 26, 9, rgb(22, 26, 40), 238);
+            g.text(cx - 12, cy - 71, "喵", rgb(244, 244, 252), 1);
+        }
+        if crate::ckernel::secret_active(crate::ckernel::SECRET_MATRIX) {
+            g.rect(0, 0, w, h, rgb(2, 10, 4), 236);
+            let glyphs = b"01#$%&*+=ABCDEFGH";
+            let mut x = 6;
+            let mut col = 0u32;
+            while x < w {
+                let mut seed = self
+                    .frame
+                    .wrapping_mul(2654435761)
+                    .wrapping_add(col.wrapping_mul(40503));
+                let len = 4 + (seed % 9);
+                let start = ((self.frame.wrapping_mul(9).wrapping_add(seed % 220)) as i32) % (h + 180);
+                let mut k = 0u32;
+                while k < len {
+                    seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
+                    let idx = (seed as usize) % glyphs.len();
+                    let arr = [glyphs[idx]];
+                    let ch = core::str::from_utf8_unchecked(&arr);
+                    let y = start - (k as i32) * 15;
+                    if y > TB_H && y < h - 24 {
+                        let tint = (210i32 - k as i32 * 16).max(40) as u8;
+                        g.text(x, y, ch, rgb(40, tint, 110), 1);
+                    }
+                    k += 1;
+                }
+                x += 14;
+                col += 1;
+            }
+            g.text_center(w / 2, h - 26, "数字雨 · 按 Q 退出", rgb(90, 255, 150), 1);
+        }
+        if self.egg_toast > 0 && self.egg_toast_len > 0 {
+            let s = core::str::from_utf8_unchecked(&self.egg_toast_text[..self.egg_toast_len]);
+            let tw = text_width(s, 1);
+            g.round_rect(w / 2 - tw / 2 - 16, TB_H + 12, tw + 32, 30, 9, rgb(18, 22, 34), 242);
+            g.round_rect_outline(w / 2 - tw / 2 - 16, TB_H + 12, tw + 32, 30, 9, rgb(120, 200, 255), 70);
+            g.text_center(w / 2, TB_H + 20, s, rgb(205, 238, 255), 1);
         }
     }
 

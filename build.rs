@@ -1,4 +1,5 @@
 use std::env;
+use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -43,10 +44,29 @@ fn select_c(names: &[&str], env_key: &str, fallback: &str, clang_fallback: &str)
     (fallback.to_string(), false)
 }
 
+fn collect_sources(dir: &PathBuf) -> Vec<(PathBuf, bool)> {
+    let mut out = Vec::new();
+    let rd = fs::read_dir(dir).unwrap_or_else(|e| panic!("无法读取 {:?}: {}", dir, e));
+    for ent in rd {
+        let path = ent.expect("读取目录项失败").path();
+        if !path.is_file() {
+            continue;
+        }
+        match path.extension().and_then(|s| s.to_str()) {
+            Some("c") => out.push((path, false)),
+            Some("cpp") | Some("cc") => out.push((path, true)),
+            _ => {}
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
 fn main() {
     let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let kdir = manifest.join("kernel");
+    let core = kdir.join("core");
 
     let (cc, cc_clang) = select_c(
         &[
@@ -68,35 +88,39 @@ fn main() {
         "g++",
         "clang++",
     );
-    
 
     println!("cargo:rerun-if-changed=kernel/include/hyw_kernel.h");
-    println!("cargo:rerun-if-changed=kernel/core/hybrid_kernel.c");
-    println!("cargo:rerun-if-changed=kernel/core/driver_bus.cpp");
+    println!("cargo:rerun-if-changed=kernel/core");
     println!("cargo:rerun-if-env-changed=HYW_CC");
     println!("cargo:rerun-if-env-changed=HYW_CXX");
-    
 
-    let files = [
-        ("core/hybrid_kernel.c", false, cc_clang),
-        ("core/driver_bus.cpp", true, cxx_clang),
-    ];
+    let files = collect_sources(&core);
+    if files.is_empty() {
+        panic!("kernel/core 下没有 C/C++ 源文件");
+    }
 
     let mut objs: Vec<PathBuf> = Vec::new();
-    for (rel, is_cpp, is_clang) in files.iter() {
-        let src = kdir.join(rel);
-        let stem = rel.replace('/', "_").replace(".c", "").replace(".cpp", "");
+    for (src, is_cpp) in files.iter() {
+        let stem = src
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("kernel")
+            .replace('.', "_");
         let obj = out.join(format!("{}.o", stem));
         let mut cmd = Command::new(if *is_cpp { &cxx } else { &cc });
-        if *is_clang {
+        let is_clang = if *is_cpp { cxx_clang } else { cc_clang };
+        if is_clang {
             cmd.arg("--target=x86_64-pc-windows-msvc");
         }
         if *is_cpp {
-            cmd.arg("-nostdinc++")
+            cmd.arg("-std=gnu++17")
+                .arg("-nostdinc++")
                 .arg("-fno-exceptions")
                 .arg("-fno-rtti")
                 .arg("-fno-threadsafe-statics")
                 .arg("-fno-use-cxa-atexit");
+        } else {
+            cmd.arg("-std=gnu11");
         }
         cmd.arg("-c")
             .arg("-O2")
@@ -114,7 +138,7 @@ fn main() {
             .arg(kdir.join("include"))
             .arg("-o")
             .arg(&obj)
-            .arg(&src);
+            .arg(src);
         run(&mut cmd);
         objs.push(obj);
     }

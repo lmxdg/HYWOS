@@ -1,18 +1,18 @@
-/* HYWOS 混合内核核心（C 实现）
+/* HYWOS 1.2.7 内核核心（C 实现）
  *
- * 负责：
- *   - 子系统注册表与状态机（Kernel/Video/Input/Storage/Network/Audio/UI/Ring3/Updates）
- *   - 内核能力位与运行计数器
- *   - 驱动总线装配（调用 C++ 驱动框架）
- *   - 自检
- *
- * Rust 只负责硬件探测与界面；探测结果通过 hyw_subsys_set 上报本内核。
+ * 与 1.2.6 的“薄注册表”不同，这里持有真正的内核职责：
+ *   - 架构初始化（CPUID/TSC/串口/IDT 辅助）
+ *   - 4 MiB 内核堆与内存原语
+ *   - 协作调度器任务表
+ *   - 系统调用注册表与分发
+ *   - 子系统状态机、驱动总线装配、自检与诊断
+ *   - 5 个内核秘密槽位（彩蛋触发由 Rust UI 完成，状态由内核持有）
  */
 #include "hyw_kernel.h"
 
 typedef struct {
     char name[32];
-    char detail[80];
+    char detail[96];
     int state;
     int used;
 } HywSubsys;
@@ -21,6 +21,10 @@ static HywSubsys gSubs[HYW_MAX_SUBSYS];
 static unsigned int gSubCount = 0;
 static unsigned long long gTicks = 0;
 static int gInited = 0;
+
+static unsigned int gSecretMask = 0;
+static unsigned int gSecretUnlocks = 0;
+static unsigned char *gKernelObject = 0;
 
 static void copy_str(char *dst, unsigned int cap, const char *src) {
     unsigned int i = 0;
@@ -51,39 +55,50 @@ static int register_one(const char *name, const char *detail) {
     return (int)gSubCount++;
 }
 
-HYW_KERNEL_API void hyw_kernel_init(void) {
+static void register_fixed(void) {
+    register_one("Kernel Core", "C/C++ 内核 · 架构/堆/调度/系统调用");
+    register_one("Video", "图形子系统");
+    register_one("Input", "输入子系统");
+    register_one("Storage", "存储子系统（网络模块已移除）");
+    register_one("Audio", "音频子系统");
+    register_one("UI", "Rust 合成器与桌面");
+    register_one("Ring3", "用户态与双页表");
+    register_one("Updates", "离线系统更新");
+}
+
+void hyw_kernel_init(void) {
     unsigned int i;
-    int k;
     if (gInited) {
         return;
     }
     gInited = 1;
 
-    /* 固定顺序：Rust 侧按 HYW_SUB_* 上报。 */
-    k = register_one("Kernel Core", "C/C++ 混合内核核心");
-    k = register_one("Video", "图形子系统");
-    k = register_one("Input", "输入子系统");
-    k = register_one("Storage", "存储子系统");
-    k = register_one("Network", "网络子系统");
-    k = register_one("Audio", "音频子系统");
-    k = register_one("UI", "Rust 合成器与桌面");
-    k = register_one("Ring3", "用户态与双页表");
-    k = register_one("Updates", "系统更新");
-    (void)k;
+    hyw_arch_init();
+    hyw_heap_init();
+    hyw_sched_init();
+    hyw_syscall_init();
+    gSecretMask = 0;
+    gSecretUnlocks = 0;
+
+    /* 内核长期对象：证明内核堆在引导后持续持有内存。 */
+    gKernelObject = (unsigned char *)hyw_kmalloc(4096);
+    if (gKernelObject != 0) {
+        gKernelObject[0] = 0x48;
+        gKernelObject[1] = 0x59;
+    }
+
+    register_fixed();
 
     hyw_drivers_bootstrap();
+    hyw_driver_bind_all();
 
     if (gSubCount > HYW_SUB_KERNEL) {
         gSubs[HYW_SUB_KERNEL].state = HYW_READY;
         copy_str(gSubs[HYW_SUB_KERNEL].detail,
                  sizeof(gSubs[HYW_SUB_KERNEL].detail),
-                 "C/C++ 混合内核 · C++ 驱动总线");
+                 "C/C++ 内核 · C++ 驱动总线 · 4MiB 内核堆");
     }
 
-    /* 预绑定驱动，形成 builtin + module 的混合驱动架构。 */
-    hyw_driver_bind_all();
-
-    /* 保持未使用槽位归零。 */
     for (i = gSubCount; i < HYW_MAX_SUBSYS; i++) {
         gSubs[i].used = 0;
         gSubs[i].state = HYW_DOWN;
@@ -92,56 +107,59 @@ HYW_KERNEL_API void hyw_kernel_init(void) {
     }
 }
 
-HYW_KERNEL_API const char *hyw_kernel_kind(void) {
-    return "hybrid";
+const char *hyw_kernel_kind(void) {
+    return "c-cpp-core";
 }
 
-HYW_KERNEL_API const char *hyw_kernel_arch(void) {
-    return "x86_64 hybrid (UEFI+BIOS)";
+const char *hyw_kernel_arch(void) {
+    return "x86_64 C/C++ kernel (UEFI+BIOS) + Rust UI";
 }
 
-HYW_KERNEL_API const char *hyw_kernel_version(void) {
-    return "1.1.6";
+const char *hyw_kernel_version(void) {
+    return HYW_KERNEL_VERSION;
 }
 
-HYW_KERNEL_API unsigned int hyw_kernel_caps(void) {
+unsigned int hyw_kernel_caps(void) {
     unsigned int c = 0;
     c |= 1u << 0; /* 混合内核 */
-    c |= 1u << 1; /* 内核态核心服务 */
-    c |= 1u << 2; /* 模块化服务层 */
-    c |= 1u << 3; /* 内置驱动 */
-    c |= 1u << 4; /* 模块驱动 */
-    c |= 1u << 5; /* UEFI 引导 */
-    c |= 1u << 6; /* BIOS 引导 */
+    c |= 1u << 1; /* C 内核核心 */
+    c |= 1u << 2; /* C++ 驱动总线 */
+    c |= 1u << 3; /* 内核堆 */
+    c |= 1u << 4; /* 协作调度器 */
+    c |= 1u << 5; /* 系统调用注册表 */
+    c |= 1u << 6; /* UEFI 引导 */
+    c |= 1u << 7; /* BIOS 引导 */
+    c |= 1u << 8; /* 内核秘密槽 */
+    c |= 1u << 9; /* 网络模块已移除 */
     return c;
 }
 
-HYW_KERNEL_API unsigned int hyw_subsys_count(void) {
+unsigned int hyw_subsys_count(void) {
     return gSubCount;
 }
 
-HYW_KERNEL_API const char *hyw_subsys_name(unsigned int index) {
+const char *hyw_subsys_name(unsigned int index) {
     if (index >= gSubCount) {
         return "";
     }
     return gSubs[index].name;
 }
 
-HYW_KERNEL_API const char *hyw_subsys_detail(unsigned int index) {
+const char *hyw_subsys_detail(unsigned int index) {
     if (index >= gSubCount) {
         return "";
     }
     return gSubs[index].detail;
 }
 
-HYW_KERNEL_API int hyw_subsys_state(unsigned int index) {
+int hyw_subsys_state(unsigned int index) {
     if (index >= gSubCount) {
         return HYW_DOWN;
     }
     return gSubs[index].state;
 }
 
-HYW_KERNEL_API unsigned int hyw_subsys_ready(void) {
+unsigned int hyw_subsys_ready(void) {
     unsigned int i;
     unsigned int n = 0;
     for (i = 0; i < gSubCount; i++) {
@@ -152,7 +170,7 @@ HYW_KERNEL_API unsigned int hyw_subsys_ready(void) {
     return n;
 }
 
-HYW_KERNEL_API unsigned int hyw_subsys_active(void) {
+unsigned int hyw_subsys_active(void) {
     unsigned int i;
     unsigned int n = 0;
     for (i = 0; i < gSubCount; i++) {
@@ -163,7 +181,7 @@ HYW_KERNEL_API unsigned int hyw_subsys_active(void) {
     return n;
 }
 
-HYW_KERNEL_API void hyw_subsys_set(unsigned int index, int state, const char *detail) {
+void hyw_subsys_set(unsigned int index, int state, const char *detail) {
     if (index >= gSubCount) {
         return;
     }
@@ -179,19 +197,74 @@ HYW_KERNEL_API void hyw_subsys_set(unsigned int index, int state, const char *de
     }
 }
 
-HYW_KERNEL_API int hyw_subsys_register(const char *name, const char *detail) {
+int hyw_subsys_register(const char *name, const char *detail) {
     return register_one(name, detail);
 }
 
-HYW_KERNEL_API unsigned long long hyw_kernel_ticks(void) {
+unsigned long long hyw_kernel_ticks(void) {
     return gTicks;
 }
 
-HYW_KERNEL_API void hyw_kernel_tick(void) {
+void hyw_kernel_tick(void) {
     gTicks++;
 }
 
-HYW_KERNEL_API int hyw_selftest(void) {
+unsigned int hyw_secret_count(void) {
+    return HYW_SECRET_COUNT;
+}
+
+int hyw_secret_enable(unsigned int id) {
+    if (id >= HYW_SECRET_COUNT) {
+        return 0;
+    }
+    if ((gSecretMask & (1u << id)) == 0) {
+        gSecretMask |= 1u << id;
+        gSecretUnlocks++;
+    }
+    return 1;
+}
+
+int hyw_secret_disable(unsigned int id) {
+    if (id >= HYW_SECRET_COUNT) {
+        return 0;
+    }
+    gSecretMask &= ~(1u << id);
+    return 1;
+}
+
+int hyw_secret_toggle(unsigned int id) {
+    if (id >= HYW_SECRET_COUNT) {
+        return 0;
+    }
+    if (gSecretMask & (1u << id)) {
+        return hyw_secret_disable(id);
+    }
+    return hyw_secret_enable(id);
+}
+
+int hyw_secret_active(unsigned int id) {
+    if (id >= HYW_SECRET_COUNT) {
+        return 0;
+    }
+    return (gSecretMask & (1u << id)) ? 1 : 0;
+}
+
+unsigned int hyw_secret_active_count(void) {
+    unsigned int i;
+    unsigned int n = 0;
+    for (i = 0; i < HYW_SECRET_COUNT; i++) {
+        if (gSecretMask & (1u << i)) {
+            n++;
+        }
+    }
+    return n;
+}
+
+unsigned int hyw_secret_unlocks(void) {
+    return gSecretUnlocks;
+}
+
+int hyw_selftest(void) {
     unsigned int i;
     unsigned int ready;
     if (gSubCount < HYW_SUB_TOTAL_FIXED) {
@@ -200,19 +273,118 @@ HYW_KERNEL_API int hyw_selftest(void) {
     if (hyw_driver_count() == 0) {
         return 2;
     }
+    if (hyw_heap_selftest() != 0) {
+        return 3;
+    }
+    if (hyw_secret_count() != HYW_SECRET_COUNT) {
+        return 4;
+    }
     ready = hyw_subsys_ready();
     if (ready > gSubCount) {
-        return 3;
+        return 5;
     }
     for (i = 0; i < gSubCount; i++) {
         if (gSubs[i].state != HYW_DOWN &&
             gSubs[i].state != HYW_DEGRADED &&
             gSubs[i].state != HYW_READY) {
-            return 4;
+            return 6;
         }
     }
     if (hyw_driver_bound() > hyw_driver_count()) {
-        return 5;
+        return 7;
+    }
+    if (hyw_syscall_count() > HYW_MAX_SYSCALLS) {
+        return 8;
     }
     return 0;
+}
+
+void hyw_kernel_diag(void) {
+    HywHeapStats hs;
+    unsigned int i;
+    char vendor[16];
+
+    hyw_serial_init();
+    hyw_serial_write("[kernel] HYWOS ");
+    hyw_serial_write(HYW_KERNEL_VERSION);
+    hyw_serial_write(" C/C++ core\n");
+
+    hyw_arch_cpu_vendor(vendor, sizeof(vendor));
+    hyw_serial_write("[kernel] cpu=");
+    hyw_serial_write(vendor);
+    hyw_serial_write(" tsc_hz=");
+    hyw_serial_u64(hyw_tsc_hz());
+    hyw_serial_write(" uptime_ms=");
+    hyw_serial_u64(hyw_uptime_ms());
+    hyw_serial_write("\n");
+
+    hyw_heap_stats(&hs);
+    hyw_serial_write("[kernel] heap total=");
+    hyw_serial_u64(hs.total);
+    hyw_serial_write(" used=");
+    hyw_serial_u64(hs.used);
+    hyw_serial_write(" peak=");
+    hyw_serial_u64(hs.peak);
+    hyw_serial_write(" allocs=");
+    hyw_serial_u64(hs.allocs);
+    hyw_serial_write("\n");
+
+    hyw_serial_write("[kernel] tasks=");
+    hyw_serial_u64(hyw_task_count());
+    hyw_serial_write(" switches=");
+    hyw_serial_u64(hyw_task_switches());
+    hyw_serial_write(" syscall_table=");
+    hyw_serial_u64(hyw_syscall_count());
+    hyw_serial_write(" calls=");
+    hyw_serial_u64(hyw_syscall_total());
+    hyw_serial_write("\n");
+
+    for (i = 0; i < HYW_MAX_SYSCALLS; i++) {
+        if (hyw_syscall_name(i)[0] != 0) {
+            hyw_serial_write("[kernel] syscall ");
+            hyw_serial_u64(i);
+            hyw_serial_write(" ");
+            hyw_serial_write(hyw_syscall_name(i));
+            hyw_serial_write(" calls=");
+            hyw_serial_u64(hyw_syscall_calls(i));
+            hyw_serial_write("\n");
+        }
+    }
+    if (gKernelObject != 0) {
+        hyw_serial_write("[kernel] kernel object=");
+        hyw_serial_hex((unsigned long long)(unsigned long)gKernelObject);
+        hyw_serial_write("\n");
+    }
+
+    hyw_serial_write("[kernel] drivers=");
+    hyw_serial_u64(hyw_driver_count());
+    hyw_serial_write(" bound=");
+    hyw_serial_u64(hyw_driver_bound());
+    hyw_serial_write(" builtin=");
+    hyw_serial_u64(hyw_driver_builtin());
+    hyw_serial_write(" module=");
+    hyw_serial_u64(hyw_driver_module());
+    hyw_serial_write("\n");
+
+    hyw_serial_write("[kernel] secrets=");
+    hyw_serial_u64(hyw_secret_active_count());
+    hyw_serial_write("/");
+    hyw_serial_u64(HYW_SECRET_COUNT);
+    hyw_serial_write(" unlocks=");
+    hyw_serial_u64(hyw_secret_unlocks());
+    hyw_serial_write("\n");
+
+    for (i = 0; i < hyw_subsys_count(); i++) {
+        hyw_serial_write("[kernel] subsys ");
+        hyw_serial_u64(i);
+        hyw_serial_write(" ");
+        hyw_serial_write(hyw_subsys_name(i));
+        hyw_serial_write(" state=");
+        hyw_serial_u64((unsigned long long)hyw_subsys_state(i));
+        hyw_serial_write("\n");
+    }
+
+    hyw_serial_write("[kernel] selftest=");
+    hyw_serial_u64((unsigned long long)hyw_selftest());
+    hyw_serial_write("\n");
 }

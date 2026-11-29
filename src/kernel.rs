@@ -1,13 +1,15 @@
 #![allow(dead_code)]
 
-//! 混合内核前端：子系统状态由 C/C++ 内核核心维护，Rust 负责探测与上报。
-//! 终端、关于本机与安全中心通过 `subs()` / `ready_count()` 显示混合内核状态。
+//! 内核前端（1.2.7）。
+//!
+//! 权威状态在 `kernel/` 的 C/C++ 内核中：架构、堆、调度器、系统调用表与驱动总线。
+//! Rust 负责硬件探测与 UI，并把探测结果上报给内核。网络模块已移除，应用保留
+//! 离线界面，通过 `NetState` 读取“已移除”状态。
 
 use crate::ckernel;
 use crate::efi::*;
-use crate::net::Nic;
 
-pub const SUBSYS_TOTAL: usize = 9;
+pub const SUBSYS_TOTAL: usize = 8;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum State {
@@ -28,12 +30,32 @@ static mut SUBS: [Subsystem; SUBSYS_TOTAL] = [
     Subsystem { name: "Video", state: State::Down, detail: "" },
     Subsystem { name: "Input", state: State::Down, detail: "" },
     Subsystem { name: "Storage", state: State::Down, detail: "" },
-    Subsystem { name: "Network", state: State::Down, detail: "" },
     Subsystem { name: "Audio", state: State::Down, detail: "" },
     Subsystem { name: "UI", state: State::Down, detail: "" },
     Subsystem { name: "Ring3", state: State::Down, detail: "" },
     Subsystem { name: "Updates", state: State::Down, detail: "" },
 ];
+
+/// 应用侧网络状态：1.2.7 起网络模块被移除，这里只提供只读离线描述。
+pub struct NetState {
+    pub present: bool,
+    pub kind: u8,
+    pub name: &'static str,
+    pub mac: [u8; 6],
+    pub link: bool,
+    pub tx: u32,
+    pub rx: u32,
+}
+
+static OFFLINE_NET: NetState = NetState {
+    present: false,
+    kind: 0,
+    name: "网络模块已移除",
+    mac: [0; 6],
+    link: false,
+    tx: 0,
+    rx: 0,
+};
 
 pub fn subs() -> &'static [Subsystem; SUBSYS_TOTAL] {
     unsafe { &*core::ptr::addr_of!(SUBS) }
@@ -80,7 +102,67 @@ unsafe fn sync_from_kernel() {
     }
 }
 
-/// 初始化 C/C++ 混合内核核心，上报各子系统探测结果，再同步回 UI 表。
+pub static mut KCON: [u8; 512] = [0; 512];
+pub static mut KCON_LEN: usize = 0;
+pub static mut SYS_EXIT: bool = false;
+
+unsafe extern "efiapi" fn sys_console(
+    a1: u64,
+    a2: u64,
+    _a3: u64,
+    _out: *mut u64,
+) -> i64 {
+    let base = crate::ring3::USER_BASE;
+    if a1 < base || a1 >= base + 0x2000 || a2 > 256 {
+        KCON_LEN = 0;
+        return 0;
+    }
+    let p = a1 as *const u8;
+    let b = &mut *core::ptr::addr_of_mut!(KCON);
+    let n = a2 as usize;
+    let mut i = 0;
+    while i < n {
+        b[i] = *p.add(i);
+        i += 1;
+    }
+    KCON_LEN = n;
+    n as i64
+}
+
+unsafe extern "efiapi" fn sys_exit(
+    _a1: u64,
+    _a2: u64,
+    _a3: u64,
+    _out: *mut u64,
+) -> i64 {
+    SYS_EXIT = true;
+    0
+}
+
+unsafe extern "efiapi" fn sys_uptime(
+    _a1: u64,
+    _a2: u64,
+    _a3: u64,
+    _out: *mut u64,
+) -> i64 {
+    uptime() as i64
+}
+
+pub unsafe fn console_out() -> &'static [u8] {
+    let b = &*core::ptr::addr_of!(KCON);
+    let n = KCON_LEN;
+    &b[..n.min(b.len())]
+}
+
+pub fn exit_requested() -> bool {
+    unsafe { SYS_EXIT }
+}
+
+pub fn drop_syscall() {
+    let _ = ckernel::syscall_dispatch(2, 0, 0, 0);
+}
+
+/// 初始化 C/C++ 内核核心，上报各子系统探测结果，注册任务与系统调用。
 pub unsafe fn init() {
     ckernel::init();
 
@@ -100,15 +182,6 @@ pub unsafe fn init() {
 
     ckernel::set_state(ckernel::SUB_STORAGE, ckernel::ST_READY, "FAT16/FAT32 + VFS");
 
-    let nic = crate::net::info();
-    if nic.present {
-        ckernel::set_state(ckernel::SUB_NETWORK, ckernel::ST_READY, nic.name);
-    } else if crate::hw::net().present {
-        ckernel::set_state(ckernel::SUB_NETWORK, ckernel::ST_DEGRADED, "UEFI SNP（固件栈）");
-    } else {
-        ckernel::set_state(ckernel::SUB_NETWORK, ckernel::ST_DOWN, "未发现网卡");
-    }
-
     ckernel::set_state(
         ckernel::SUB_AUDIO,
         if crate::audio::ok() { ckernel::ST_READY } else { ckernel::ST_DEGRADED },
@@ -116,33 +189,55 @@ pub unsafe fn init() {
     );
     ckernel::set_state(ckernel::SUB_UI, ckernel::ST_DOWN, "Compositor");
     ckernel::set_state(ckernel::SUB_RING3, ckernel::ST_READY, "CPL3 + dual page tables");
-    if nic.present || crate::hw::net().present {
-        ckernel::set_state(ckernel::SUB_UPDATES, ckernel::ST_READY, "GitHub Releases");
-    } else {
-        ckernel::set_state(ckernel::SUB_UPDATES, ckernel::ST_DEGRADED, "离线更新包");
+    ckernel::set_state(ckernel::SUB_UPDATES, ckernel::ST_READY, "离线 .updpkg + 本地缓存");
+
+    let t_init = ckernel::task_register("init", 3);
+    let t_comp = ckernel::task_register("compositor", 2);
+    let t_shell = ckernel::task_register("shell", 2);
+    if t_comp >= 0 {
+        ckernel::task_set_state(t_comp, ckernel::TASK_READY);
     }
+    if t_shell >= 0 {
+        ckernel::task_set_state(t_shell, ckernel::TASK_READY);
+    }
+    if t_init >= 0 {
+        /* 引导完成后 init 任务阻塞，留下 compositor/shell 等权轮转。 */
+        ckernel::task_set_state(t_init, ckernel::TASK_BLOCKED);
+    }
+
+    let _ = ckernel::syscall_register(1, "console_write", sys_console);
+    let _ = ckernel::syscall_register(2, "exit", sys_exit);
+    let _ = ckernel::syscall_register(3, "uptime", sys_uptime);
 
     sync_from_kernel();
 
-    serial_print("[kernel] hybrid C/C++ core, drivers bound=");
+    serial_print("[kernel] C/C++ core ready, drivers bound=");
     serial_u32(ckernel::driver_bound() as u32);
+    serial_print("[kernel] tasks registered, syscalls=");
+    serial_u32(ckernel::syscall_count() as u32);
     let st = ckernel::selftest();
     if st != 0 {
         serial_print("[kernel] selftest failed code=");
         serial_u32(st as u32);
     }
-    serial_print("[kernel] hybrid subsystems ready=");
+    ckernel::diag();
+    serial_print("[kernel] subsystems ready=");
     serial_u32(ready_count() as u32);
 }
 
 pub unsafe fn ui_ready() {
-    ckernel::set_state(ckernel::SUB_UI, ckernel::ST_READY, "Compositor + Dock");
+    ckernel::set_state(ckernel::SUB_UI, ckernel::ST_READY, "Rust Compositor + Dock");
     sync_from_kernel();
+    let _ = ckernel::task_yield();
+}
+
+pub fn yield_now() {
+    let _ = ckernel::task_yield();
 }
 
 pub unsafe fn status_line(out: &mut [u8]) -> usize {
     let mut l = 0usize;
-    for c in "混合内核 · ".bytes() {
+    for c in "C/C++ 内核 · ".bytes() {
         if l < out.len() {
             out[l] = c;
             l += 1;
@@ -197,12 +292,12 @@ pub fn audio_name() -> &'static str {
     crate::audio::name()
 }
 
-pub fn net_info() -> &'static Nic {
-    crate::net::info()
+pub fn net_info() -> &'static NetState {
+    &OFFLINE_NET
 }
 
-pub unsafe fn ping(ip: [u8; 4], timeout_ms: u32) -> bool {
-    crate::net::ping(ip, timeout_ms)
+pub fn ping(_ip: [u8; 4], _timeout_ms: u32) -> bool {
+    false
 }
 
 pub fn windows() -> usize {
@@ -253,6 +348,46 @@ pub fn kernel_ticks() -> u64 {
     ckernel::ticks()
 }
 
+pub fn heap_used() -> u64 {
+    ckernel::heap_stats().used
+}
+
+pub fn heap_total() -> u64 {
+    ckernel::heap_stats().total
+}
+
+pub fn task_count() -> usize {
+    ckernel::task_count()
+}
+
+pub fn task_switches() -> u32 {
+    ckernel::task_switches()
+}
+
+pub fn syscall_count() -> usize {
+    ckernel::syscall_count()
+}
+
+pub fn syscall_total() -> u64 {
+    ckernel::syscall_total()
+}
+
+pub fn secret_active(id: u32) -> bool {
+    ckernel::secret_active(id)
+}
+
+pub fn secret_toggle(id: u32) -> i32 {
+    ckernel::secret_toggle(id)
+}
+
+pub fn secret_enable(id: u32) -> i32 {
+    ckernel::secret_enable(id)
+}
+
+pub fn secret_active_count() -> usize {
+    ckernel::secret_active_count()
+}
+
 /// 内核系统调用结果。Console 返回已拷贝到内核缓冲的用户输出。
 pub enum SysResult {
     Value(u64),
@@ -261,31 +396,22 @@ pub enum SysResult {
     Unknown,
 }
 
-static mut KCON: [u8; 512] = [0; 512];
-static mut KCON_LEN: usize = 0;
 pub static SYSCALL_NAMES: [&str; 3] = ["console_write", "exit", "uptime"];
 
 /// 统一系统调用入口：ring3 只能通过这里访问内核服务。
+/// 编号解析与分发由 C 内核完成，Rust 只注册处理函数并读取结果。
 pub unsafe fn syscall(num: u64, a1: u64, a2: u64) -> SysResult {
+    let (r, _) = ckernel::syscall_dispatch(num as u32, a1, a2, 0);
+    if r < 0 {
+        return SysResult::Unknown;
+    }
     match num {
-        1 => {
-            let base = crate::ring3::USER_BASE;
-            if a1 < base || a1 >= base + 0x2000 || a2 > 256 {
-                KCON_LEN = 0;
-                return SysResult::Console(&[]);
-            }
-            let p = a1 as *const u8;
-            let b = &mut *core::ptr::addr_of_mut!(KCON);
-            let mut i = 0;
-            while i < a2 as usize {
-                b[i] = *p.add(i);
-                i += 1;
-            }
-            KCON_LEN = a2 as usize;
-            SysResult::Console(&b[..KCON_LEN])
+        1 => SysResult::Console(console_out()),
+        2 => {
+            SYS_EXIT = false;
+            SysResult::Exit
         }
-        2 => SysResult::Exit,
-        3 => SysResult::Value(uptime() as u64),
+        3 => SysResult::Value(r as u64),
         _ => SysResult::Unknown,
     }
 }

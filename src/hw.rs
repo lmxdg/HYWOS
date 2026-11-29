@@ -17,60 +17,8 @@ static mut CPU: CpuInfo = CpuInfo {
     acpi_ok: false,
 };
 
-pub static mut NET: NetInfo = NetInfo { present: false, mac: [0; 6], link: false };
 pub static mut FIRMWARE: [u8; 64] = [0; 64];
 pub static mut FIRMWARE_LEN: usize = 0;
-
-#[derive(Clone, Copy)]
-pub struct NetInfo {
-    pub present: bool,
-    pub mac: [u8; 6],
-    pub link: bool,
-}
-
-#[repr(C)]
-pub struct MacAddr {
-    pub addr: [u8; 32],
-}
-
-#[repr(C)]
-pub struct SnpMode {
-    pub state: u32,
-    pub hw_address_size: u32,
-    pub media_header_size: u32,
-    pub max_packet_size: u32,
-    pub nvram_size: u32,
-    pub nvram_access_size: u32,
-    pub receive_filter_mask: u32,
-    pub receive_filter_setting: u32,
-    pub max_mcast_filter_count: u32,
-    pub mcast_filter_count: u32,
-    pub mcast_filter: [MacAddr; 16],
-    pub current_address: MacAddr,
-    pub broadcast_address: MacAddr,
-    pub permanent_address: MacAddr,
-    pub if_type: u8,
-}
-
-#[repr(C)]
-pub struct Snp {
-    pub revision: u64,
-    pub start: usize,
-    pub stop: usize,
-    pub initialize: usize,
-    pub reset: usize,
-    pub shutdown: usize,
-    pub receive_filters: usize,
-    pub set_receive_filter: usize,
-    pub statistics: usize,
-    pub mcast_ip_to_mac: usize,
-    pub nvdata: usize,
-    pub get_status: usize,
-    pub transmit: usize,
-    pub receive: usize,
-    pub wait_for_packet: usize,
-    pub mode: *mut SnpMode,
-}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -488,27 +436,7 @@ pub fn cpu() -> &'static CpuInfo {
     unsafe { &*core::ptr::addr_of!(CPU) }
 }
 
-pub fn net() -> &'static NetInfo {
-    unsafe { &*core::ptr::addr_of!(NET) }
-}
 
-pub unsafe fn net_probe() {
-    let snp = bs_locate_protocol(&GUID_SIMPLE_NETWORK) as *mut Snp;
-    if snp.is_null() {
-        NET.present = false;
-        return;
-    }
-    NET.present = true;
-    let m = (*snp).mode;
-    if m.is_null() { return; }
-    let n = if (*m).hw_address_size > 6 { 6 } else { (*m).hw_address_size as usize };
-    let mut i = 0;
-    while i < n {
-        NET.mac[i] = (*m).current_address.addr[i];
-        i += 1;
-    }
-    NET.link = (*m).state != 0;
-}
 
 pub unsafe fn firmware_vendor() {
     let st = &*ST;

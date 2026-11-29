@@ -7,12 +7,9 @@ mod apps;
 mod audio;
 mod cjk;
 mod diskfmt;
-mod http;
 mod input;
 mod installer;
 mod logo;
-mod net;
-mod netstack;
 mod port;
 mod power;
 mod display;
@@ -45,7 +42,7 @@ pub extern "efiapi" fn efi_main(image: Handle, systab: *mut SystemTable) -> Stat
         }
         BS = (*ST).boot_services;
         installer::set_image(image);
-        debug_print("HYWOS 1.2.6 (x86_64 UEFI, hybrid C/C++ kernel + Rust UI)");
+        debug_print("HYWOS 1.2.7 (x86_64 UEFI, C/C++ kernel + Rust UI, network removed)");
         let _ = version::VERSION;
         hw::firmware_vendor();
         hw::cache_time();
@@ -105,13 +102,7 @@ pub extern "efiapi" fn efi_main(image: Handle, systab: *mut SystemTable) -> Stat
         hw::acpi_probe();
         hw::pci_probe();
         debug_print("[stage] acpi done");
-        hw::net_probe();
-        if net::init() {
-            debug_print("[net] driver bound");
-        } else {
-            debug_print("[net] firmware only");
-        }
-        debug_print("[stage] net done");
+        debug_print("[net] module removed in 1.2.7");
         input::init();
         hw::pointer_init();
         let fw_kbd = !(*ST).con_in.is_null();
@@ -146,9 +137,6 @@ pub extern "efiapi" fn efi_main(image: Handle, systab: *mut SystemTable) -> Stat
         debug_print("[stage] rtc cached");
         debug_print("filesystem volumes mounted");
         debug_print("ACPI MADT parsed");
-        if hw::net().present {
-            debug_print("network adapter detected");
-        }
         if hw::pointer_present() {
             debug_print("simple pointer ready");
         }
@@ -162,6 +150,7 @@ pub extern "efiapi" fn efi_main(image: Handle, systab: *mut SystemTable) -> Stat
         debug_print("[stage] ui loop");
         loop {
             ui.tick();
+            kernel::yield_now();
             bs_stall(3_000);
         }
     }
@@ -182,79 +171,5 @@ fn panic(info: &PanicInfo) -> ! {
     serial_print("!!! HYWOS kernel panic !!!");
     let mut sink = SerialSink;
     let _ = write!(&mut sink, "{}", info);
-    serial_print("system halted");
-    loop {
-        unsafe { bs_stall(1_000_000) }
-    }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn memcpy(dest: *mut u8, src: *const u8, n: usize) -> *mut u8 {
-    let mut i = 0;
-    while i + 8 <= n {
-        *(dest.add(i) as *mut u64) = *(src.add(i) as *const u64);
-        i += 8;
-    }
-    while i < n {
-        *dest.add(i) = *src.add(i);
-        i += 1;
-    }
-    dest
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn memmove(dest: *mut u8, src: *const u8, n: usize) -> *mut u8 {
-    if (dest as usize) < (src as usize) {
-        let mut i = 0;
-        while i < n {
-            *dest.add(i) = *src.add(i);
-            i += 1;
-        }
-    } else if (dest as usize) > (src as usize) {
-        let mut i = n;
-        while i > 0 {
-            i -= 1;
-            *dest.add(i) = *src.add(i);
-        }
-    }
-    dest
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn memset(dest: *mut u8, c: i32, n: usize) -> *mut u8 {
-    let v = c as u8;
-    let mut i = 0;
-    while i < n {
-        *dest.add(i) = v;
-        i += 1;
-    }
-    dest
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn memcmp(a: *const u8, b: *const u8, n: usize) -> i32 {
-    let mut i = 0;
-    while i < n {
-        let x = *a.add(i);
-        let y = *b.add(i);
-        if x != y {
-            return x as i32 - y as i32;
-        }
-        i += 1;
-    }
-    0
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn bcmp(a: *const u8, b: *const u8, n: usize) -> i32 {
-    memcmp(a, b, n)
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn strlen(s: *const u8) -> usize {
-    let mut n = 0;
-    while *s.add(n) != 0 {
-        n += 1;
-    }
-    n
+    ckernel::panic("Rust panic; see serial log");
 }

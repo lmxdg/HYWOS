@@ -28,7 +28,7 @@ pub const GUID_GOP: Guid = Guid::new(0x9042a9de, 0x23dc, 0x4a38, [0x96, 0xfb, 0x
 pub const GUID_SIMPLE_POINTER: Guid = Guid::new(0x31878c87, 0x0b75, 0x11d5, [0x9a, 0x4b, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d]);
 pub const GUID_SIMPLE_FS: Guid = Guid::new(0x964e5b22, 0x6459, 0x11d2, [0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b]);
 pub const GUID_BLOCK_IO: Guid = Guid::new(0x964e5b21, 0x6459, 0x11d2, [0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b]);
-pub const GUID_SIMPLE_NETWORK: Guid = Guid::new(0xa19832b9, 0xac25, 0x11d3, [0x9a, 0x2d, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d]);
+
 pub const GUID_LOADED_IMAGE: Guid = Guid::new(0x5b1b31a1, 0x9562, 0x11d2, [0x8e, 0x3f, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b]);
 pub const GUID_ACPI20_TABLE: Guid = Guid::new(0x8868e871, 0xe4f1, 0x11d3, [0xbc, 0x22, 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81]);
 pub const GUID_ACPI10_TABLE: Guid = Guid::new(0xeb9d2d30, 0x2d88, 0x11d3, [0x9a, 0x16, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d]);
@@ -149,28 +149,7 @@ pub unsafe fn bs_close_event(event: *mut c_void) {
     let _ = f(event);
 }
 
-pub unsafe fn bs_connect_all_network() {
-    let mut buf: *mut Handle = core::ptr::null_mut();
-    let mut n: usize = 0;
-    if status_ok(bs_locate_handle_buffer(&GUID_SIMPLE_NETWORK, &mut n, &mut buf)) && !buf.is_null() {
-        let mut i = 0;
-        while i < n {
-            bs_connect_controller(*buf.add(i));
-            i += 1;
-        }
-        bs_free_pool(buf as *mut u8);
-    }
-    let mut n2: usize = 0;
-    let mut buf2: *mut Handle = core::ptr::null_mut();
-    if status_ok(bs_locate_handle_buffer(&GUID_DEVICE_PATH, &mut n2, &mut buf2)) && !buf2.is_null() {
-        let mut i = 0;
-        while i < n2 {
-            bs_connect_controller(*buf2.add(i));
-            i += 1;
-        }
-        bs_free_pool(buf2 as *mut u8);
-    }
-}
+
 
 pub unsafe fn bs_copy_mem(dest: *mut c_void, src: *const c_void, n: usize) {
     let f: extern "efiapi" fn(*mut c_void, *const c_void, usize) = core::mem::transmute(bs_slot(41));
@@ -256,44 +235,14 @@ pub fn status_ok(st: Status) -> bool {
 
 #[cfg(target_arch = "x86_64")]
 pub fn serial_print(s: &str) {
-    unsafe {
-        for b in s.bytes() {
-            let mut guard = 0;
-            loop {
-                let lsr: u8;
-                core::arch::asm!("in al, dx", in("dx") 0x3FDu16, out("al") lsr);
-                if lsr & 0x20 != 0 || guard > 200000 { break; }
-                guard += 1;
-            }
-            core::arch::asm!("out dx, al", in("dx") 0x3F8u16, in("al") b);
-        }
-        core::arch::asm!("out dx, al", in("dx") 0x3F8u16, in("al") 13u8);
-        core::arch::asm!("out dx, al", in("dx") 0x3F8u16, in("al") 10u8);
-    }
+    crate::ckernel::serial_write(s);
 }
 
 #[cfg(not(target_arch = "x86_64"))]
 pub fn serial_print(_s: &str) {}
 
-pub fn serial_u32(mut v: u32) {
-    if v == 0 {
-        serial_print("0");
-        return;
-    }
-    let mut b = [0u8; 12];
-    let mut n = 0;
-    while v > 0 {
-        b[n] = b'0' + (v % 10) as u8;
-        v /= 10;
-        n += 1;
-    }
-    let mut out = [0u8; 12];
-    let mut i = 0;
-    while i < n {
-        out[i] = b[n - 1 - i];
-        i += 1;
-    }
-    unsafe { serial_print(core::str::from_utf8_unchecked(&out[..n])) };
+pub fn serial_u32(v: u32) {
+    crate::ckernel::serial_u64(v as u64);
 }
 
 pub fn debug_print(s: &str) {

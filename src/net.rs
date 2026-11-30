@@ -2,7 +2,7 @@
 
 //! Intel e1000（82540EM / 82574L 兼容）以太网驱动。
 //!
-//! 1.2.8 重新引入 e1000；1.2.9 在网络栈上补齐 TCP/HTTP/HTTPS（BearSSL TLS）。
+//! 1.2.8 重新引入 e1000；1.3.0 在网络栈上补齐 TCP/HTTP/HTTPS（BearSSL TLS）。
 //! PCI 枚举 -> MMIO -> TX/RX 描述符环 -> 以太网帧收发。
 //! DHCP/DNS 在 `netstack.rs` 中实现。
 

@@ -45,7 +45,7 @@ pub extern "efiapi" fn efi_main(image: Handle, systab: *mut SystemTable) -> Stat
         }
         BS = (*ST).boot_services;
         installer::set_image(image);
-        debug_print("HYWOS 1.2.9 (x86_64 UEFI, C/C++ kernel + Rust UI, e1000 + DHCP/DNS)");
+        debug_print("HYWOS 1.3.0 (x86_64 UEFI, C/C++ kernel + Rust UI, e1000 + DHCP/DNS)");
         let _ = version::VERSION;
         hw::firmware_vendor();
         hw::cache_time();

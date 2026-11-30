@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-//! HTTP/HTTPS 统一入口（1.2.9）。
+//! HTTP/HTTPS 统一入口（1.3.0）。
 //!
 //! - `http://` 走自研 e1000 + TCP/IP 栈；
 //! - `https://` 走 BearSSL TLS 1.2 + 系统 CA 信任锚，仍使用自研 TCP。

@@ -1,4 +1,4 @@
-/* HYWOS BearSSL TLS 客户端（1.2.9）
+/* HYWOS BearSSL TLS 客户端（1.3.0）
  *
  * BearSSL 0.6 静态链接进内核，证书链使用系统 CA 生成的信任锚。
  * 传输层由 Rust 自研 TCP 提供（hyw_tcp_* 导出）。
@@ -21,7 +21,7 @@ static const uint16_t gSuites[] = {
 };
 
 static unsigned char gIoBuf[BR_SSL_BUFSIZE_BIDI];
-static unsigned char gRaw[16384];
+static unsigned char gRaw[2 * 1024 * 1024];
 static char gHost[128];
 static char gPath[256];
 
@@ -92,7 +92,8 @@ static int memeq_nocase(const unsigned char *a, const char *b, unsigned int n) {
     return 1;
 }
 
-static int copy_body(const unsigned char *raw, int n, unsigned char *out, int cap) {
+static int copy_body(const unsigned char *raw, int n, unsigned char *out, int cap,
+                      unsigned char *redirect, unsigned int rcap, unsigned int *rlen) {
     int hdr = -1;
     int i;
     int chunked = 0;
@@ -122,6 +123,23 @@ static int copy_body(const unsigned char *raw, int n, unsigned char *out, int ca
         }
     }
     if (status >= 300 && status < 400) {
+        int j = -1;
+        for (i = 0; i < hdr; i++) {
+            if (i + 9 < hdr && memeq_nocase(raw + i, "location:", 9)) {
+                j = i + 9;
+                break;
+            }
+        }
+        if (j >= 0 && redirect != 0 && rlen != 0) {
+            int k = 0;
+            while (j < hdr && raw[j] == ' ') j++;
+            while (j < n && raw[j] != '\r' && raw[j] != '\n' && k < (int)rcap) {
+                redirect[k] = raw[j];
+                k++;
+                j++;
+            }
+            *rlen = (unsigned int)k;
+        }
         return -2;
     }
     body = hdr;
@@ -181,7 +199,9 @@ static int tls_request(const char *host, unsigned int host_len,
                        const char *auth, unsigned int auth_len,
                        const unsigned char *body, unsigned int body_len,
                        unsigned char *out, unsigned int out_cap,
-                       unsigned int *err, unsigned int days, unsigned int secs) {
+                       unsigned int *err, unsigned int days, unsigned int secs,
+                       unsigned char *redirect, unsigned int redirect_cap,
+                       unsigned int *redirect_len) {
     br_ssl_client_context sc;
     br_x509_minimal_context xc;
     br_sslio_context ioc;
@@ -205,7 +225,7 @@ static int tls_request(const char *host, unsigned int host_len,
     gPath[path_len] = 0;
 
     if (hyw_tcp_connect(ip, port) <= 0) {
-        *err = 2;
+            *err = 2;
         return -1;
     }
     br_ssl_client_init_full(&sc, &xc, TAs, TAs_NUM);
@@ -225,7 +245,7 @@ static int tls_request(const char *host, unsigned int host_len,
     app_str(req, &rl, sizeof(req), gPath, path_len);
     app_cstr(req, &rl, sizeof(req), " HTTP/1.1\r\nHost: ");
     app_str(req, &rl, sizeof(req), gHost, host_len);
-    app_cstr(req, &rl, sizeof(req), "\r\nUser-Agent: HYWOS/1.2.9\r\nAccept: */*\r\nConnection: close\r\n");
+    app_cstr(req, &rl, sizeof(req), "\r\nUser-Agent: HYWOS/1.3.0\r\nAccept: */*\r\nConnection: close\r\n");
     if (auth != 0 && auth_len > 0) {
         app_cstr(req, &rl, sizeof(req), "Authorization: Bearer ");
         app_str(req, &rl, sizeof(req), auth, auth_len);
@@ -266,7 +286,8 @@ static int tls_request(const char *host, unsigned int host_len,
         *err = 5 + (unsigned int)br_ssl_engine_last_error(&sc.eng) * 16;
         return -1;
     }
-    total = copy_body(gRaw, total, out, (int)out_cap);
+    if (redirect != 0 && redirect_len != 0) *redirect_len = 0;
+    total = copy_body(gRaw, total, out, (int)out_cap, redirect, redirect_cap, redirect_len);
     if (total < 0) {
         *err = 6;
         return -1;
@@ -278,9 +299,12 @@ int hyw_tls_https_get(const char *host, unsigned int host_len,
                       const unsigned char *ip, unsigned int port,
                       const char *path, unsigned int path_len,
                       unsigned char *out, unsigned int out_cap,
-                      unsigned int *err, unsigned int days, unsigned int secs) {
+                      unsigned int *err, unsigned int days, unsigned int secs,
+                      unsigned char *redirect, unsigned int redirect_cap,
+                      unsigned int *redirect_len) {
     return tls_request(host, host_len, ip, port, path, path_len,
-        "GET", 3, 0, 0, 0, 0, 0, 0, out, out_cap, err, days, secs);
+        "GET", 3, 0, 0, 0, 0, 0, 0, out, out_cap, err, days, secs,
+        redirect, redirect_cap, redirect_len);
 }
 
 int hyw_tls_https_post(const char *host, unsigned int host_len,
@@ -292,7 +316,7 @@ int hyw_tls_https_post(const char *host, unsigned int host_len,
                        unsigned int *err, unsigned int days, unsigned int secs) {
     return tls_request(host, host_len, ip, port, path, path_len,
         "POST", 4, "application/json", 16, auth, auth_len, body, body_len,
-        out, out_cap, err, days, secs);
+        out, out_cap, err, days, secs, 0, 0, 0);
 }
 
 /* 内核不使用 SSE2/64-bit 专用实现，返回 0 让 BearSSL 选可移植实现。 */

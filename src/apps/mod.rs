@@ -39,7 +39,7 @@ impl Terminal {
         self.hist = 0;
         self.cwd = Str80::empty();
         self.cwd.push_str(HOME);
-        self.print("HYWOS 终端 1.2.9 (x86_64 UEFI)");
+        self.print("HYWOS 终端 1.3.0 (x86_64 UEFI)");
         self.print("输入 help 查看可用命令，支持中文显示。");
         self.print("");
     }
@@ -111,6 +111,7 @@ impl Terminal {
                 self.print("resolve <域名>  DNS A 记录解析");
                 self.print("ping <IP>   ARP/ICMP 连通性测试");
                 self.print("http <URL>  自研 TCP HTTP / BearSSL TLS HTTPS");
+                self.print("update      在线检查 GitHub 最新版本");
                 self.print("netspeed    在线下载测速（HTTPS）");
                 self.print("kernel      C/C++ 内核与 C++ 驱动总线状态");
                 self.print("kheap       内核堆统计（C 内存管理器）");
@@ -222,7 +223,7 @@ impl Terminal {
                     }
                 }
             }
-            "uname" => self.print("HYWOS 1.2.9 x86_64 UEFI (C/C++ kernel + Rust UI)"),
+            "uname" => self.print("HYWOS 1.3.0 x86_64 UEFI (C/C++ kernel + Rust UI)"),
             "ring3" => {
                 let r = crate::ring3::run(false);
                 let mut i = 0;
@@ -244,7 +245,7 @@ impl Terminal {
                 }
             }
             "sysdiag" => {
-                self.print("HYWOS 1.2.9 · MEMZ-LMXDG 系统诊断");
+                self.print("HYWOS 1.3.0 · MEMZ-LMXDG 系统诊断");
                 self.print(if crate::hw::cpu().acpi_ok { "ACPI: MADT 已解析" } else { "ACPI: 未找到" });
                 self.print(if crate::power::acpi_ready() { "FADT: 已找到（软关机可用）" } else { "FADT: 未找到" });
                 let (ct, ce) = crate::hw::smp();
@@ -582,6 +583,45 @@ impl Terminal {
                         self.print(core::str::from_utf8_unchecked(&b[..l]));
                     }
                     i += 1;
+                }
+            }
+            "update" => {
+                match crate::updater::check_update() {
+                    crate::updater::Check::Latest(a, b, c) => {
+                        let mut v = [0u8; 24];
+                        let mut vl = 0usize;
+                        vl += hw::num2(&mut v[vl..], a, 1);
+                        v[vl] = b'.'; vl += 1;
+                        vl += hw::num2(&mut v[vl..], b, 1);
+                        v[vl] = b'.'; vl += 1;
+                        vl += hw::num2(&mut v[vl..], c, 1);
+                        let mut line = [0u8; 72];
+                        let mut l = 0usize;
+                        for ch in "GitHub 最新版本 ".bytes() { line[l] = ch; l += 1; }
+                        let mut i = 0;
+                        while i < vl { line[l] = v[i]; l += 1; i += 1; }
+                        for ch in "，本机已是最新".bytes() { if l < 70 { line[l] = ch; l += 1; } }
+                        self.print(core::str::from_utf8_unchecked(&line[..l]));
+                    }
+                    crate::updater::Check::Available(r) => {
+                        let mut v = [0u8; 24];
+                        let vl = r.version_str(&mut v);
+                        let mut line = [0u8; 80];
+                        let mut l = 0usize;
+                        for ch in "GitHub 发现新版本 ".bytes() { line[l] = ch; l += 1; }
+                        let mut i = 0;
+                        while i < vl { line[l] = v[i]; l += 1; i += 1; }
+                        self.print(core::str::from_utf8_unchecked(&line[..l]));
+                        self.print("请到 设置 → 软件更新 下载并安装 .updpkg。");
+                    }
+                    crate::updater::Check::Error(e) => {
+                        let mut line = [0u8; 64];
+                        let mut l = 0usize;
+                        for ch in "在线检查失败（网络/HTTPS），错误码 ".bytes() { line[l] = ch; l += 1; }
+                        l += hw::num2(&mut line[l..], e, 1);
+                        for ch in "。已回退本地 \\updates 包。".bytes() { if l < 62 { line[l] = ch; l += 1; } }
+                        self.print(core::str::from_utf8_unchecked(&line[..l]));
+                    }
                 }
             }
             "kdiag" => {
@@ -1219,7 +1259,7 @@ unsafe fn draw_settings(s: &mut Settings, g: &Gfx, x: i32, y: i32, w: i32, h: i3
         }
         2 => {
             g.text(cx, cy, "软件更新", rgb(36, 42, 58), 2);
-            g.text(cx, cy + 34, "当前版本 1.2.9 · 离线 .updpkg 更新", rgb(132, 140, 158), 1);
+            g.text(cx, cy + 34, "当前版本 1.3.0 · 离线 .updpkg 更新", rgb(132, 140, 158), 1);
             let by = cy + 58;
             btn(g, cx, by, 140, 34, "检查更新 (C)", true);
             let can_dl = s.update_state == 2;
@@ -1227,7 +1267,7 @@ unsafe fn draw_settings(s: &mut Settings, g: &Gfx, x: i32, y: i32, w: i32, h: i3
             let status = match s.update_state {
                 1 => "已是最新版本",
                 2 => "发现新版本，可下载并安装",
-                3 => "检查失败：\\updates 中没有可用更新包",
+                3 => "检查失败：网络或 HTTPS 不可用，已回退本地包",
                 4 => "更新已写入，重启后生效",
                 _ => "尚未检查更新",
             };
@@ -1447,11 +1487,11 @@ unsafe fn draw_about(g: &Gfx, x: i32, y: i32, w: i32, h: i32) {
     g.round_rect(lx - 6, ly - 6, 108, 108, 24, rgb(16, 26, 58), 40);
     g.blit_rgba(lx, ly, 96, 96, &crate::logo::LOGO_RGBA, crate::logo::LOGO_SIZE as i32, crate::logo::LOGO_SIZE as i32);
     g.big_text(cx - 40, y + 138, "HYWOS", rgb(28, 36, 56), 255);
-    g.text_center(cx, y + 190, "C/C++ 内核桌面版 · 版本 1.2.9", rgb(108, 118, 140), 1);
+    g.text_center(cx, y + 190, "C/C++ 内核桌面版 · 版本 1.3.0", rgb(108, 118, 140), 1);
     let vx = x + 22 + 40;
     let mut ry = y + 212;
     g.text(x + 22, ry, "内核", rgb(68, 78, 98), 1);
-    g.text(vx, ry, "HYWOS Kernel 1.2.9（C/C++ 内核 + Rust UI）", rgb(68, 78, 98), 1);
+    g.text(vx, ry, "HYWOS Kernel 1.3.0（C/C++ 内核 + Rust UI）", rgb(68, 78, 98), 1);
     ry += 19;
     g.text(x + 22, ry, "架构", rgb(68, 78, 98), 1);
     let mut ab = [0u8; 64];
@@ -1921,7 +1961,7 @@ unsafe fn do_check_update(s: &mut Settings) {
     match crate::updater::check_update() {
         crate::updater::Check::Latest(_a, _b, _c) => {
             s.update_state = 1;
-            set_update_msg(s, true, "已是最新版本 1.2.9");
+            set_update_msg(s, true, "已是最新版本 1.3.0");
         }
         crate::updater::Check::Available(r) => {
             s.release = r;
@@ -1937,7 +1977,7 @@ unsafe fn do_check_update(s: &mut Settings) {
         }
         crate::updater::Check::Error(_e) => {
             s.update_state = 3;
-            set_update_msg(s, false, "检查失败：\\updates 中没有可用更新包");
+            set_update_msg(s, false, "检查失败：网络或 HTTPS 不可用，已回退本地包");
         }
     }
 }

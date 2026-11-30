@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-//! HYWOS IPv4 网络栈（1.2.9）：ARP / DHCP / DNS / TCP / HTTP。
+//! HYWOS IPv4 网络栈（1.3.0）：ARP / DHCP / DNS / TCP / HTTP。
 //!
 //! 传输层实现 TCP 客户端与明文 HTTP；HTTPS 由 BearSSL TLS 1.2 通道完成。
 
@@ -190,6 +190,21 @@ unsafe fn next_ip(buf: &mut [u8]) -> Option<usize> {
                     }
                     arp_add(ip, mac);
                 } else if n >= 34 && get16(&tmp, 12) == 0x0800 {
+                    if tmp[23] == 6 {
+                        let ihl0 = (tmp[14] & 0x0f) as usize * 4;
+                        if n >= 14 + ihl0 + 20 {
+                            let sp0 = get16(&tmp, 14 + ihl0);
+                            let dp0 = get16(&tmp, 14 + ihl0 + 2);
+                            let ts = &*core::ptr::addr_of!(TCP);
+if TCP_STATE() == 2 && dp0 == ts.sport && sp0 == ts.dport {
+                                let hl0 = ((tmp[14 + ihl0 + 12] >> 4) & 0x0f) as usize * 4;
+                                let tot0 = get16(&tmp, 16) as usize;
+                                let dlen0 = tot0.saturating_sub(ihl0 + hl0).min(n - 14 - ihl0 - hl0);
+                                let payload = &tmp[14..];
+                                tcp_rx_push(payload, ihl0 + hl0, dlen0);
+                            }
+                        }
+                    }
                     let mut sip = [0u8; 4];
                     let mut smac = [0u8; 6];
                     let mut q = 0;
@@ -594,9 +609,11 @@ pub unsafe fn dns_resolve(name: &str) -> Option<[u8; 4]> {
     o += 2;
     put16(&mut q, o, 1);
     o += 2;
+    let mut dns_try = 0u32;
+    while dns_try < 2 {
     let _ = udp_send(c.dns, 49153, 53, &q[..o]);
     let mut t = 0u32;
-    while t < 1800 {
+    while t < 1500 {
         let mut b2 = [0u8; 1600];
         if let Some(n) = next_ip(&mut b2) {
             if let Some(u) = parse_udp(&b2[..n]) {
@@ -641,6 +658,8 @@ pub unsafe fn dns_resolve(name: &str) -> Option<[u8; 4]> {
         bs_stall(1000);
         t += 1;
     }
+    dns_try += 1;
+    }
     serial_print("[net] DNS timeout");
     None
 }
@@ -671,9 +690,30 @@ static mut TCP: Tcb = Tcb {
 };
 
 static mut HTTPBUF: [u8; 16384] = [0; 16384];
-static mut TLS_RX: [u8; 16384] = [0; 16384];
-static mut TLS_RX_LEN: usize = 0;
-static mut TLS_RX_OFF: usize = 0;
+static mut TCPRX: [u8; 16384] = [0; 16384];
+static mut TCPRX_LEN: usize = 0;
+static mut TCPRX_OFF: usize = 0;
+
+#[inline]
+unsafe fn TCP_STATE() -> u32 {
+    let t = &*core::ptr::addr_of!(TCP);
+    t.state as u32
+}
+
+unsafe fn tcp_rx_push(ip: &[u8], payload_off: usize, dlen: usize) {
+    if dlen == 0 { return; }
+    let t = &mut *core::ptr::addr_of_mut!(TCP);
+    let dst = &mut *core::ptr::addr_of_mut!(TCPRX);
+    if TCPRX_LEN + dlen > dst.len() { return; }
+    let mut i = 0usize;
+    while i < dlen {
+        dst[TCPRX_LEN + i] = ip[payload_off + i];
+        i += 1;
+    }
+    TCPRX_LEN += dlen;
+    t.rcv_nxt = t.rcv_nxt.wrapping_add(dlen as u32);
+    let _ = tcp_build(t.ip, t.mac, t.sport, t.dport, t.snd_nxt, t.rcv_nxt, 0x10, &[]);
+}
 
 pub fn parse_url(url: &str) -> Option<(&str, &str, u16)> {
     let b = url.as_bytes();
@@ -810,40 +850,46 @@ unsafe fn tcp_connect(ip: [u8; 4], port: u16) -> bool {
     t.snd_una = t.snd_nxt;
     t.rcv_nxt = 0;
     t.state = 1;
-    if !tcp_build(ip, mac, sport, port, t.snd_nxt, 0, 0x02, &[]) {
-        return false;
-    }
-    t.snd_nxt = t.snd_nxt.wrapping_add(1);
-    let mut ms = 0u32;
-    while ms < 1800 {
-        let mut b = [0u8; 1600];
-        if let Some(n) = next_ip(&mut b) {
-            if n >= 34 && b[9] == 6 {
-                let ihl = (b[0] & 0x0f) as usize * 4;
-                if n >= ihl + 20 {
-                    let sp = get16(&b, ihl);
-                    let dp = get16(&b, ihl + 2);
-                    if dp == sport && sp == port {
-                        let seq = get32(&b, ihl + 4);
-                        let ack = get32(&b, ihl + 8);
-                        let flags = b[ihl + 13];
-                        if flags & 0x12 == 0x12 && ack == t.snd_nxt {
-                            t.rcv_nxt = seq.wrapping_add(1);
-                            t.snd_una = ack;
-                            t.state = 2;
-                            let _ = tcp_build(ip, mac, sport, port, t.snd_nxt, t.rcv_nxt, 0x10, &[]);
-                            return true;
-                        }
-                        if flags & 0x04 != 0 {
-                            t.state = 0;
-                            return false;
+    let mut attempt = 0u32;
+    while attempt < 2 {
+        if !tcp_build(ip, mac, sport, port, t.snd_nxt, 0, 0x02, &[]) {
+            return false;
+        }
+        t.snd_nxt = t.snd_nxt.wrapping_add(1);
+        let mut ms = 0u32;
+        while ms < 1800 {
+            let mut b = [0u8; 1600];
+            if let Some(n) = next_ip(&mut b) {
+                if n >= 34 && b[9] == 6 {
+                    let ihl = (b[0] & 0x0f) as usize * 4;
+                    if n >= ihl + 20 {
+                        let sp = get16(&b, ihl);
+                        let dp = get16(&b, ihl + 2);
+                        if dp == sport && sp == port {
+                            let seq = get32(&b, ihl + 4);
+                            let ack = get32(&b, ihl + 8);
+                            let flags = b[ihl + 13];
+                            if flags & 0x12 == 0x12 && ack == t.snd_nxt {
+                                t.rcv_nxt = seq.wrapping_add(1);
+                                t.snd_una = ack;
+                                t.state = 2;
+                                let _ = tcp_build(ip, mac, sport, port, t.snd_nxt, t.rcv_nxt, 0x10, &[]);
+                                return true;
+                            }
+                            if flags & 0x04 != 0 {
+                                t.state = 0;
+                                return false;
+                            }
                         }
                     }
                 }
             }
+            bs_stall(1000);
+            ms += 1;
         }
-        bs_stall(1000);
-        ms += 1;
+        /* SYN 丢失：重传。 */
+        t.snd_nxt = t.snd_nxt.wrapping_sub(1);
+        attempt += 1;
     }
     t.state = 0;
     false
@@ -880,126 +926,64 @@ unsafe fn tcp_send_data(data: &[u8]) -> bool {
 }
 
 unsafe fn tcp_recv(out: &mut [u8], timeout_ms: u32) -> Option<usize> {
-    let t = &mut *core::ptr::addr_of_mut!(TCP);
     let mut got = 0usize;
     let mut ms = 0u32;
-    while ms < timeout_ms {
+    loop {
+        let t = &mut *core::ptr::addr_of_mut!(TCP);
+        if TCPRX_OFF < TCPRX_LEN && got < out.len() {
+            let q = &*core::ptr::addr_of!(TCPRX);
+            let avail = TCPRX_LEN - TCPRX_OFF;
+            let take = if avail < out.len() - got { avail } else { out.len() - got };
+            let mut i = 0usize;
+            while i < take {
+                out[got + i] = q[TCPRX_OFF + i];
+                i += 1;
+            }
+            TCPRX_OFF += take;
+            got += take;
+        }
+        if got >= out.len() {
+            return Some(got);
+        }
+        if TCPRX_OFF >= TCPRX_LEN && got > 0 {
+            return Some(got);
+        }
+        if ms >= timeout_ms {
+            if got > 0 { return Some(got); }
+            if t.state == 0 { return None; }
+            return None;
+        }
         let mut b = [0u8; 1600];
+        let mut got_frame = false;
         if let Some(n) = next_ip(&mut b) {
+            got_frame = true;
             if n >= 34 && b[9] == 6 {
                 let ihl = (b[0] & 0x0f) as usize * 4;
                 if n >= ihl + 20 {
                     let sp = get16(&b, ihl);
                     let dp = get16(&b, ihl + 2);
                     if dp == t.sport && sp == t.dport {
-                        let seq = get32(&b, ihl + 4);
                         let ack = get32(&b, ihl + 8);
                         let flags = b[ihl + 13];
-                        let hl = ((b[ihl + 12] >> 4) as usize) * 4;
                         if flags & 0x10 != 0 {
                             t.snd_una = ack;
-                        }
-                        let dlen = n.saturating_sub(ihl + hl);
-                        if dlen > 0 && seq == t.rcv_nxt {
-                            let mut k = 0;
-                            while k < dlen && got < out.len() {
-                                out[got] = b[ihl + hl + k];
-                                got += 1;
-                                k += 1;
-                            }
-                            t.rcv_nxt = t.rcv_nxt.wrapping_add(dlen as u32);
-                            let _ = tcp_build(t.ip, t.mac, t.sport, t.dport, t.snd_nxt, t.rcv_nxt, 0x10, &[]);
-                        } else if dlen > 0 && seq.wrapping_add(dlen as u32) == t.rcv_nxt {
-                            let _ = tcp_build(t.ip, t.mac, t.sport, t.dport, t.snd_nxt, t.rcv_nxt, 0x10, &[]);
                         }
                         if flags & 0x01 != 0 {
                             t.rcv_nxt = t.rcv_nxt.wrapping_add(1);
                             let _ = tcp_build(t.ip, t.mac, t.sport, t.dport, t.snd_nxt, t.rcv_nxt, 0x10, &[]);
                             t.state = 0;
-                            return if got > 0 { Some(got) } else { None };
+                            if got > 0 { return Some(got); }
+                            return None;
                         }
                     }
                 }
             }
         }
-        bs_stall(1000);
+        if !got_frame {
+            bs_stall(1000);
+        }
         ms += 1;
     }
-    if got > 0 { Some(got) } else { None }
-}
-
-/// 自研 TCP/IP 栈的明文 HTTP GET。HTTPS 由 BearSSL TLS 通道完成。
-pub unsafe fn http_get(url: &str, out: &mut [u8]) -> Option<usize> {
-    let (host, path, port) = match parse_url(url) {
-        Some(v) => v,
-        None => return None,
-    };
-    let ip = match dns_resolve(host) {
-        Some(v) => v,
-        None => return None,
-    };
-    if !tcp_connect(ip, port) {
-        return None;
-    }
-    let mut req = [0u8; 512];
-    let mut rl = 0usize;
-    for c in "GET ".bytes() { req[rl] = c; rl += 1; }
-    for c in path.bytes() {
-        if rl < 220 { req[rl] = c; rl += 1; }
-    }
-    for c in " HTTP/1.0\r\nHost: ".bytes() { req[rl] = c; rl += 1; }
-    for c in host.bytes() {
-        if rl < 400 { req[rl] = c; rl += 1; }
-    }
-    for c in "\r\nUser-Agent: HYWOS/1.2.9\r\nAccept: */*\r\nConnection: close\r\n\r\n".bytes() {
-        if rl < req.len() { req[rl] = c; rl += 1; }
-    }
-    if !tcp_send_data(&req[..rl]) {
-        return None;
-    }
-    let buf = &mut *core::ptr::addr_of_mut!(HTTPBUF);
-    let mut total = 0usize;
-    let mut ms = 0u32;
-    while ms < 6000 {
-        let mut tmp = [0u8; 1460];
-        match tcp_recv(&mut tmp, 400) {
-            Some(n) => {
-                let mut i = 0;
-                while i < n && total < buf.len() {
-                    buf[total] = tmp[i];
-                    total += 1;
-                    i += 1;
-                }
-                if total >= buf.len() {
-                    break;
-                }
-            }
-            None => {
-                if TCP.state == 0 { break; }
-                ms += 400;
-            }
-        }
-        if TCP.state == 0 {
-            break;
-        }
-    }
-    let mut hdr_end = 0usize;
-    let mut i = 0;
-    while i + 3 < total {
-        if buf[i] == b'\r' && buf[i + 1] == b'\n' && buf[i + 2] == b'\r' && buf[i + 3] == b'\n' {
-            hdr_end = i + 4;
-            break;
-        }
-        i += 1;
-    }
-    let body = &buf[hdr_end..total];
-    let n = if body.len() > out.len() { out.len() } else { body.len() };
-    let mut k = 0;
-    while k < n {
-        out[k] = body[k];
-        k += 1;
-    }
-    Some(n)
 }
 
 /* ---------------- TLS/HTTPS 桥接（供 BearSSL 调用） ---------------- */
@@ -1015,8 +999,8 @@ pub unsafe extern "efiapi" fn hyw_tcp_connect(ip: *const u8, port: u32) -> i32 {
         a[i] = *ip.add(i);
         i += 1;
     }
-    TLS_RX_LEN = 0;
-    TLS_RX_OFF = 0;
+    TCPRX_LEN = 0;
+    TCPRX_OFF = 0;
     if tcp_connect(a, port as u16) { 1 } else { 0 }
 }
 
@@ -1043,46 +1027,19 @@ pub unsafe extern "efiapi" fn hyw_tcp_read(buf: *mut u8, len: u32) -> i32 {
         return -1;
     }
     let out = core::slice::from_raw_parts_mut(buf, len as usize);
-    if TLS_RX_OFF < TLS_RX_LEN {
-        let avail = TLS_RX_LEN - TLS_RX_OFF;
-        let take = if avail < out.len() { avail } else { out.len() };
-        let src = &*core::ptr::addr_of!(TLS_RX);
-        let mut i = 0;
-        while i < take {
-            out[i] = src[TLS_RX_OFF + i];
-            i += 1;
-        }
-        TLS_RX_OFF += take;
-        return take as i32;
-    }
-    let got = {
-        let dst = &mut *core::ptr::addr_of_mut!(TLS_RX);
-        tcp_recv(dst, 200)
-    };
-    match got {
-        Some(n) if n > 0 => {
-            TLS_RX_LEN = n;
-            TLS_RX_OFF = 0;
-            let take = if n < out.len() { n } else { out.len() };
-            let src = &*core::ptr::addr_of!(TLS_RX);
-            let mut i = 0;
-            while i < take {
-                out[i] = src[i];
-                i += 1;
-            }
-            TLS_RX_OFF = take;
-            take as i32
-        }
+    match tcp_recv(out, 5000) {
+        Some(n) if n > 0 => n as i32,
         _ => {
-            if TCP.state == 0 { -1 } else { 0 }
+            let t = &*core::ptr::addr_of!(TCP);
+            if t.state == 0 { -1 } else { 0 }
         }
     }
 }
 
 #[no_mangle]
 pub unsafe extern "efiapi" fn hyw_tcp_close() {
-    TLS_RX_LEN = 0;
-    TLS_RX_OFF = 0;
+    TCPRX_LEN = 0;
+    TCPRX_OFF = 0;
     let t = &mut *core::ptr::addr_of_mut!(TCP);
     if t.state == 2 {
         let _ = tcp_build(t.ip, t.mac, t.sport, t.dport, t.snd_nxt, t.rcv_nxt, 0x11, &[]);
@@ -1168,6 +1125,9 @@ extern "efiapi" {
         err: *mut u32,
         days: u32,
         secs: u32,
+        redirect: *mut u8,
+        redirect_cap: u32,
+        redirect_len: *mut u32,
     ) -> i32;
     fn hyw_tls_https_post(
         host: *const u8,
@@ -1188,29 +1148,167 @@ extern "efiapi" {
     ) -> i32;
 }
 
-/// BearSSL TLS 1.2 HTTPS GET，返回响应正文长度。
-pub unsafe fn https_get(url: &str, out: &mut [u8]) -> Option<usize> {
-    let (host, path, port) = match parse_https(url) {
+/// BearSSL TLS 1.2 HTTPS 请求（跟随最多 3 次重定向）。
+/// 自研 TCP/IP 栈的明文 HTTP GET。HTTPS 由 BearSSL TLS 通道完成。
+pub unsafe fn http_get(url: &str, out: &mut [u8]) -> Option<usize> {
+    let (host, path, port) = match parse_url(url) {
         Some(v) => v,
-        None => { serial_print("[tls] url fail"); return None; }
+        None => return None,
     };
     let ip = match dns_resolve(host) {
         Some(v) => v,
-        None => { serial_print("[tls] dns fail"); return None; }
+        None => return None,
+    };
+    if !tcp_connect(ip, port) {
+        return None;
+    }
+    let mut req = [0u8; 512];
+    let mut rl = 0usize;
+    for c in "GET ".bytes() { req[rl] = c; rl += 1; }
+    for c in path.bytes() {
+        if rl < 220 { req[rl] = c; rl += 1; }
+    }
+    for c in " HTTP/1.0\r\nHost: ".bytes() { req[rl] = c; rl += 1; }
+    for c in host.bytes() {
+        if rl < 400 { req[rl] = c; rl += 1; }
+    }
+    for c in "\r\nUser-Agent: HYWOS/1.3.0\r\nAccept: */*\r\nConnection: close\r\n\r\n".bytes() {
+        if rl < req.len() { req[rl] = c; rl += 1; }
+    }
+    if !tcp_send_data(&req[..rl]) {
+        return None;
+    }
+    let buf = &mut *core::ptr::addr_of_mut!(HTTPBUF);
+    let mut total = 0usize;
+    let mut ms = 0u32;
+    while ms < 6000 {
+        let mut tmp = [0u8; 1460];
+        match tcp_recv(&mut tmp, 400) {
+            Some(n) => {
+                let mut i = 0;
+                while i < n && total < buf.len() {
+                    buf[total] = tmp[i];
+                    total += 1;
+                    i += 1;
+                }
+                if total >= buf.len() {
+                    break;
+                }
+            }
+            None => {
+                if TCP.state == 0 { break; }
+                ms += 400;
+            }
+        }
+        if TCP.state == 0 {
+            break;
+        }
+    }
+    let mut hdr_end = 0usize;
+    let mut i = 0;
+    while i + 3 < total {
+        if buf[i] == b'\r' && buf[i + 1] == b'\n' && buf[i + 2] == b'\r' && buf[i + 3] == b'\n' {
+            hdr_end = i + 4;
+            break;
+        }
+        i += 1;
+    }
+    let body = &buf[hdr_end..total];
+    let n = if body.len() > out.len() { out.len() } else { body.len() };
+    let mut k = 0;
+    while k < n {
+        out[k] = body[k];
+        k += 1;
+    }
+    Some(n)
+}
+
+pub unsafe fn https_fetch(url: &str, out: &mut [u8]) -> Option<usize> {
+    let mut cur: [u8; 300] = [0; 300];
+    let mut cur_len = 0usize;
+    for c in url.bytes() {
+        if cur_len < 299 { cur[cur_len] = c; cur_len += 1; }
+    }
+    let mut tries = 0;
+    while tries < 4 {
+        let (host, path, port) = match parse_https(core::str::from_utf8_unchecked(&cur[..cur_len])) {
+            Some(v) => v,
+            None => return None,
+        };
+        let ip = match dns_resolve(host) {
+            Some(v) => v,
+            None => return None,
+        };
+        let (days, secs) = epoch_time();
+        let mut err = 0u32;
+        let mut redir: [u8; 300] = [0; 300];
+        let mut rlen = 0u32;
+        let n = hyw_tls_https_get(
+            host.as_ptr(), host.len() as u32,
+            ip.as_ptr(), port as u32,
+            path.as_ptr(), path.len() as u32,
+            out.as_mut_ptr(), out.len() as u32,
+            &mut err, days, secs,
+            redir.as_mut_ptr(), redir.len() as u32, &mut rlen,
+        );
+        if n >= 0 {
+            return Some(n as usize);
+        }
+        if err == 6 && rlen > 0 {
+            cur_len = 0;
+            let mut i = 0usize;
+            while i < rlen as usize && cur_len < 299 {
+                cur[cur_len] = redir[i];
+                cur_len += 1;
+                i += 1;
+            }
+            tries += 1;
+            continue;
+        }
+        return None;
+    }
+    None
+}
+
+/// 单次 HTTPS 请求：返回 (正文长度, 重定向地址字节, 重定向长度)。
+/// HTTP 3xx 时正文可能为空，重定向地址非空。
+pub unsafe fn https_once(url: &str, out: &mut [u8])
+    -> Option<(usize, [u8; 300], usize)> {
+    let (host, path, port) = match parse_https(url) {
+        Some(v) => v,
+        None => return None,
+    };
+    let ip = match dns_resolve(host) {
+        Some(v) => v,
+        None => return None,
     };
     let (days, secs) = epoch_time();
     let mut err = 0u32;
+    let mut redir: [u8; 300] = [0; 300];
+    let mut rlen = 0u32;
     let n = hyw_tls_https_get(
         host.as_ptr(), host.len() as u32,
         ip.as_ptr(), port as u32,
         path.as_ptr(), path.len() as u32,
         out.as_mut_ptr(), out.len() as u32,
         &mut err, days, secs,
+        redir.as_mut_ptr(), redir.len() as u32, &mut rlen,
     );
-    if n < 0 {
-        return None;
+    if n >= 0 {
+        return Some((n as usize, [0u8; 300], 0));
     }
-    Some(n as usize)
+    if err == 6 && rlen > 0 {
+        let mut r = [0u8; 300];
+        let mut i = 0usize;
+        while i < rlen as usize && i < 300 { r[i] = redir[i]; i += 1; }
+        return Some((0, r, rlen as usize));
+    }
+    None
+}
+
+/// BearSSL TLS 1.2 HTTPS GET，返回响应正文长度。
+pub unsafe fn https_get(url: &str, out: &mut [u8]) -> Option<usize> {
+    https_fetch(url, out)
 }
 
 /// BearSSL TLS 1.2 HTTPS POST（JSON + Bearer）。

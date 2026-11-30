@@ -98,6 +98,12 @@ pub struct Ui {
     pub egg_toast_len: usize,
     pub egg_seen: u32,
     pub egg_seq_pos: u8,
+    pub wanim: [u8; 3],
+    pub wt: [u32; 3],
+    pub lp_anim: i32,
+    pub lp_closing: bool,
+    pub cc_anim: i32,
+    pub dock_e: [i32; 12],
 }
 
 impl Ui {
@@ -146,6 +152,12 @@ impl Ui {
             egg_toast_len: 0,
             egg_seen: 0,
             egg_seq_pos: 0,
+            wanim: [0; 3],
+            wt: [0; 3],
+            lp_anim: 0,
+            lp_closing: false,
+            cc_anim: 0,
+            dock_e: [0; 12],
         };
         load_wallpaper();
         ui.wallpaper();
@@ -358,7 +370,9 @@ impl Ui {
 
     unsafe fn draw_cc(&self) {
         let g = &self.g;
-        let (px, py, pw, ph) = self.cc_geom();
+        let (px, py0, pw, ph) = self.cc_geom();
+        let e = self.cc_anim;
+        let py = py0 - 16 * (10 - e) / 10;
         let nic = crate::net::info();
         let nc = crate::netstack::cfg();
         g.round_rect(px - 6, py - 6, pw + 12, ph + 12, 18, 0x000000, 90);
@@ -484,7 +498,7 @@ impl Ui {
         }
         self.draw_start_mark(28, cy, 26);
         g.text(46, 7, "HYWOS", rgb(236, 244, 255), 1);
-        g.text(46, 24, "1.2.9 · AURORA", rgb(84, 206, 190), 1);
+        g.text(46, 24, "1.3.0 · AURORA", rgb(84, 206, 190), 1);
 
         /* 全局搜索 */
         let sx = w / 2 - 140;
@@ -575,7 +589,8 @@ impl Ui {
         while i < total {
             let slot = 1 + i;
             let bx = dx + pad + i * (iw + gap);
-            let lift = if self.hover == slot { 5 } else { 0 };
+            let ei = (slot - 1) as usize;
+            let lift = if ei < 12 { self.dock_e[ei] * 7 / 100 } else { 0 };
             let by = dy + 8 - lift;
             let mut run_win = usize::MAX;
             let id = if i < TB_APPS.len() as i32 {
@@ -612,10 +627,33 @@ impl Ui {
         }
     }
 
+    unsafe fn anim_rect(&self, i: usize) -> (i32, i32, i32, i32) {
+        let wins = &*core::ptr::addr_of!(WINS);
+        let mut x = wins[i].x;
+        let mut y = wins[i].y;
+        let mut w = wins[i].w;
+        let mut h = wins[i].h;
+        let k = self.wanim[i];
+        if k != 0 {
+            let t = self.wt[i] as f32 / 10.0;
+            let e = if k == 1 { 1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t) } else { t * t * t };
+            let sc = if k == 1 { 0.86 + 0.14 * e } else { 1.0 - 0.16 * e };
+            let nw = (w as f32 * sc) as i32;
+            let nh = (h as f32 * sc) as i32;
+            let (tx, ty) = if k == 3 { (self.w() / 2, self.h() - 46) } else { (x + w / 2, y + h / 2) };
+            x = tx - nw / 2;
+            y = ty - nh / 2;
+            w = nw;
+            h = nh;
+        }
+        (x, y, w, h)
+    }
+
     unsafe fn draw_window(&self, i: usize, focus: bool) {
         let wins = &mut *core::ptr::addr_of_mut!(WINS);
         if !wins[i].open || wins[i].min { return; }
-        apps::draw(&mut wins[i].app, wins[i].id, &self.g, wins[i].x, wins[i].y, wins[i].w, wins[i].h, focus);
+        let (ax, ay, aw, ah) = self.anim_rect(i);
+        apps::draw(&mut wins[i].app, wins[i].id, &self.g, ax, ay, aw, ah, focus);
     }
 
     fn draw_cursor(&self) {
@@ -696,8 +734,10 @@ impl Ui {
     unsafe fn draw_start(&self) {
         let g = &self.g;
         let (px, py, pw, ph) = self.start_geom();
-        g.rect(0, TB_H, self.w(), self.h() - TB_H, rgb(3, 7, 15), 120);
-        g.round_rect(px - 8, py - 8, pw + 16, ph + 16, 24, 0x000000, 80);
+        let e = self.lp_anim as i32;
+        g.rect(0, TB_H, self.w(), self.h() - TB_H, rgb(3, 7, 15), (120 * e / 10) as u8);
+        let py = py + 36 * (10 - e) / 10;
+        g.round_rect(px - 8, py - 8, pw + 16, ph + 16, 24, 0x000000, (80 * e / 10) as u8);
         g.vgrad(px, py, pw, ph, rgb(20, 28, 46), rgb(10, 15, 26));
         g.round_rect_outline(px, py, pw, ph, 20, rgb(84, 206, 190), 70);
         g.rect(px + 40, py + 1, pw - 80, 1, rgb(84, 206, 190), 150);
@@ -766,7 +806,7 @@ impl Ui {
         if self.hover == 201 { g.round_rect(cx2 - 8, by + 2, 40, 32, 10, rgb(84, 206, 190), 34); }
         g.line(cx2 + 2, by + 10, cx2 + 18, by + 26, rgb(196, 214, 236), 230);
         g.line(cx2 + 18, by + 10, cx2 + 2, by + 26, rgb(196, 214, 236), 230);
-        g.text_center(px + pw / 2, py + ph - 18, "HYWOS 1.2.9", rgb(104, 122, 148), 1);
+        g.text_center(px + pw / 2, py + ph - 18, "HYWOS 1.3.0", rgb(104, 122, 148), 1);
     }
 
     unsafe fn draw_desk_icons(&self) {
@@ -809,7 +849,7 @@ impl Ui {
         if slot == -4 {
             self.control_center = !self.control_center;
             if self.control_center {
-                self.launchpad = false;
+                self.close_launchpad();
                 self.menu = false;
             }
         } else if slot == -2 {
@@ -820,6 +860,7 @@ impl Ui {
             self.control_center = false;
         } else if slot == 0 {
             self.launchpad = !self.launchpad;
+            self.lp_closing = false;
             self.lp_t = 0;
             self.search_len = 0;
             self.menu = false;
@@ -857,7 +898,10 @@ impl Ui {
             }
         }
         if !wins[target].min && FOCUS == target {
-            wins[target].min = true;
+            if self.wanim[target] == 0 {
+                self.wanim[target] = 3;
+                self.wt[target] = 0;
+            }
             let mut last = usize::MAX;
             let mut k = 0;
             while k < 3 {
@@ -871,9 +915,79 @@ impl Ui {
             wins[target].min = false;
             FOCUS = target;
         }
-        self.launchpad = false;
+        self.close_launchpad();
         self.lp_t = 0;
         self.search_len = 0;
+    }
+
+    fn close_launchpad(&mut self) {
+        if self.launchpad && !self.lp_closing {
+            self.lp_closing = true;
+        }
+    }
+
+    unsafe fn request_close(&mut self, idx: usize) {
+        if idx >= 3 { return; }
+        let wins = &*core::ptr::addr_of!(WINS);
+        if !wins[idx].open { return; }
+        if self.wanim[idx] == 0 {
+            self.wanim[idx] = 2;
+            self.wt[idx] = 0;
+        }
+    }
+
+    unsafe fn step_anim(&mut self) {
+        let mut i = 0;
+        while i < 3 {
+            if self.wanim[i] != 0 {
+                if self.wt[i] < 10 {
+                    self.wt[i] += 1;
+                } else {
+                    let k = self.wanim[i];
+                    self.wanim[i] = 0;
+                    self.wt[i] = 0;
+                    if k == 2 {
+                        self.close_window(i);
+                    } else if k == 3 {
+                        unsafe {
+                            let wins = &mut *core::ptr::addr_of_mut!(WINS);
+                            wins[i].min = true;
+                            let mut last = usize::MAX;
+                            let mut k2 = 0;
+                            while k2 < 3 {
+                                if wins[k2].open && !wins[k2].min { last = k2; }
+                                k2 += 1;
+                            }
+                            FOCUS = if last != usize::MAX { last } else { 0 };
+                        }
+                    }
+                }
+            }
+            i += 1;
+        }
+        if self.launchpad && !self.lp_closing && self.lp_anim < 10 {
+            self.lp_anim += 1;
+        }
+        if self.lp_closing {
+            if self.lp_anim > 0 { self.lp_anim -= 1; }
+            if self.lp_anim == 0 {
+                self.launchpad = false;
+                self.lp_closing = false;
+                self.search_len = 0;
+            }
+        }
+        if self.control_center && self.cc_anim < 10 { self.cc_anim += 1; }
+        if !self.control_center && self.cc_anim > 0 { self.cc_anim -= 1; }
+        let mut s = 0;
+        while s < 12 {
+            let target = if self.hover == 1 + s as i32 { 100 } else { 0 };
+            let d = target - self.dock_e[s];
+            if d != 0 {
+                let step = d / 4 + if d > 0 { 1 } else { -1 };
+                self.dock_e[s] += step;
+            }
+            s += 1;
+        }
     }
 
     unsafe fn open_app(&mut self, id: AppId) {
@@ -903,17 +1017,23 @@ impl Ui {
             wins[slot].x = (self.w() - w) / 2;
             wins[slot].y = TB_H + 40 + slot as i32 * 14;
             apps::init_state(&mut wins[slot].app, id);
+            self.wanim[slot] = 1;
+            self.wt[slot] = 0;
             FOCUS = slot;
         } else {
             FOCUS = found;
             wins[found].min = false;
+            self.wanim[found] = 1;
+            self.wt[found] = 0;
         }
-        self.launchpad = false;
+        self.close_launchpad();
         self.lp_t = 0;
         self.search_len = 0;
     }
 
-    unsafe fn toggle_max(&self, idx: usize) {
+    unsafe fn toggle_max(&mut self, idx: usize) {
+        self.wanim[idx] = 0;
+        self.wt[idx] = 0;
         let wins = &mut *core::ptr::addr_of_mut!(WINS);
         if wins[idx].max {
             wins[idx].x = wins[idx].rx;
@@ -1052,7 +1172,7 @@ impl Ui {
             if self.input.clicked {
                 if self.input.y < TB_H {
                     let slot = self.tb_slot_at(self.input.x, self.input.y);
-                    self.launchpad = false;
+                    self.close_launchpad();
                     self.lp_t = 0;
                     self.search_len = 0;
                     if slot == -4 {
@@ -1062,7 +1182,7 @@ impl Ui {
                 } else if self.hover == 200 {
                     self.open_app(AppId::Settings);
                 } else if self.hover == 201 {
-                    self.launchpad = false;
+                    self.close_launchpad();
                     self.lp_t = 0;
                     self.search_len = 0;
                 } else if self.hover >= 100 {
@@ -1074,7 +1194,7 @@ impl Ui {
                     if !(self.input.x >= px2 && self.input.x < px2 + pw2
                         && self.input.y >= py2 && self.input.y < py2 + ph2)
                     {
-                        self.launchpad = false;
+                        self.close_launchpad();
                         self.lp_t = 0;
                         self.search_len = 0;
                     }
@@ -1151,7 +1271,10 @@ impl Ui {
                         if self.input.x > wx + 10 && self.input.x < wx + 34 {
                             action = AppAction::Close;
                         } else if self.input.x > wx + 34 && self.input.x < wx + 58 {
-                            wins[idx].min = true;
+                            if self.wanim[idx] == 0 {
+                                self.wanim[idx] = 3;
+                                self.wt[idx] = 0;
+                            }
                             let mut last = usize::MAX;
                             let mut k = 0;
                             while k < 3 {
@@ -1212,6 +1335,7 @@ impl Ui {
             }
             if scan == 0x5b || scan == 0x3b {
                 self.launchpad = !self.launchpad;
+                self.lp_closing = false;
                 self.lp_t = 0;
                 self.search_len = 0;
                 self.menu = false;
@@ -1220,7 +1344,7 @@ impl Ui {
             }
             if scan == 0x3d || scan == 0x0d {
                 self.control_center = !self.control_center;
-                self.launchpad = false;
+                self.close_launchpad();
                 self.menu = false;
                 continue;
             }
@@ -1296,7 +1420,7 @@ impl Ui {
             }
             if self.launchpad {
                 if scan == 0x01 || ch == 27 || (scan == 0x17 && ch == 0) {
-                    self.launchpad = false;
+                    self.close_launchpad();
                     self.lp_t = 0;
                     self.search_len = 0;
                 } else if ch == 13 {
@@ -1324,10 +1448,11 @@ impl Ui {
             }
         }
 
+        self.step_anim();
         self.egg_watch();
 
         match action {
-            AppAction::Close => self.close_window(FOCUS),
+            AppAction::Close => self.request_close(FOCUS),
             AppAction::Screenshot => {
                 self.take_screenshot();
                 self.shot_flash = 8;

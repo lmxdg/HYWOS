@@ -117,28 +117,28 @@ impl AppId {
 
     pub fn colors(self) -> (u32, u32) {
         match self {
-            AppId::Terminal => (rgb(43, 47, 58), rgb(16, 18, 24)),
-            AppId::Files => (rgb(91, 168, 255), rgb(28, 104, 224)),
-            AppId::Settings => (rgb(136, 146, 166), rgb(70, 78, 96)),
-            AppId::Store => (rgb(57, 192, 255), rgb(10, 99, 216)),
-            AppId::About => (rgb(124, 108, 255), rgb(58, 46, 176)),
-            AppId::Browser => (rgb(79, 209, 240), rgb(18, 119, 200)),
-            AppId::Mail => (rgb(94, 168, 255), rgb(22, 86, 200)),
-            AppId::Photos => (rgb(255, 200, 74), rgb(232, 88, 110)),
-            AppId::Music => (rgb(255, 110, 158), rgb(180, 30, 106)),
-            AppId::Calendar => (rgb(255, 255, 255), rgb(232, 236, 246)),
-            AppId::Calculator => (rgb(90, 97, 114), rgb(42, 46, 58)),
-            AppId::Notes => (rgb(255, 224, 102), rgb(232, 185, 60)),
-            AppId::Maps => (rgb(110, 216, 166), rgb(30, 148, 104)),
-            AppId::Clock => (rgb(62, 68, 86), rgb(21, 24, 31)),
-            AppId::Camera => (rgb(108, 116, 134), rgb(44, 48, 58)),
-            AppId::Videos => (rgb(255, 138, 94), rgb(200, 64, 46)),
-            AppId::Contacts => (rgb(120, 196, 255), rgb(42, 108, 200)),
-            AppId::Weather => (rgb(111, 182, 255), rgb(37, 104, 200)),
-            AppId::Messages => (rgb(99, 224, 138), rgb(30, 158, 80)),
-            AppId::Security => (rgb(86, 214, 158), rgb(16, 122, 88)),
-            AppId::Office => (rgb(92, 142, 240), rgb(34, 76, 180)),
-            AppId::AI => (rgb(150, 120, 255), rgb(72, 46, 186)),
+            AppId::Terminal => (rgb(46, 58, 82), rgb(14, 18, 30)),
+            AppId::Files => (rgb(66, 140, 255), rgb(24, 84, 226)),
+            AppId::Settings => (rgb(116, 132, 160), rgb(58, 66, 92)),
+            AppId::Store => (rgb(70, 172, 255), rgb(10, 90, 226)),
+            AppId::About => (rgb(132, 106, 255), rgb(64, 44, 192)),
+            AppId::Browser => (rgb(74, 208, 242), rgb(12, 112, 208)),
+            AppId::Mail => (rgb(98, 164, 255), rgb(16, 78, 208)),
+            AppId::Photos => (rgb(255, 172, 84), rgb(238, 80, 112)),
+            AppId::Music => (rgb(255, 104, 152), rgb(186, 24, 112)),
+            AppId::Calendar => (rgb(255, 118, 116), rgb(224, 46, 58)),
+            AppId::Calculator => (rgb(100, 114, 146), rgb(40, 46, 66)),
+            AppId::Notes => (rgb(255, 210, 88), rgb(238, 158, 48)),
+            AppId::Maps => (rgb(92, 210, 156), rgb(18, 138, 98)),
+            AppId::Clock => (rgb(58, 72, 104), rgb(20, 24, 40)),
+            AppId::Camera => (rgb(84, 92, 116), rgb(36, 40, 58)),
+            AppId::Videos => (rgb(255, 138, 88), rgb(204, 52, 42)),
+            AppId::Contacts => (rgb(112, 194, 255), rgb(32, 96, 208)),
+            AppId::Weather => (rgb(104, 180, 255), rgb(28, 94, 210)),
+            AppId::Messages => (rgb(90, 224, 138), rgb(18, 144, 70)),
+            AppId::Security => (rgb(78, 212, 154), rgb(8, 110, 80)),
+            AppId::Office => (rgb(88, 142, 248), rgb(24, 62, 188)),
+            AppId::AI => (rgb(160, 118, 255), rgb(70, 40, 196)),
         }
     }
 }
@@ -346,163 +346,172 @@ fn draw_symbol(cv: &Canvas, app: AppId) {
     let cy = 128i32;
     match app {
         AppId::Terminal => {
-            cv.round_rect(56, 62, 144, 132, 14, rgb(10, 14, 20), 210);
-            cv.big_text(74, 96, ">_", w, 5, 235);
+            cv.round_rect(58, 66, 140, 124, 16, rgb(6, 10, 18), 205);
+            cv.rect(58, 66, 140, 26, rgb(16, 22, 34), 205);
+            cv.circle(74, 79, 6, rgb(255, 106, 92), 255);
+            cv.circle(94, 79, 6, rgb(255, 190, 82), 255);
+            cv.circle(114, 79, 6, rgb(112, 226, 138), 255);
+            cv.big_text(80, 106, ">_", w, 5, 245);
         }
         AppId::Files => {
-            cv.round_rect(64, 96, 128, 96, 12, rgb(255, 255, 255), 235);
-            cv.round_rect(64, 84, 60, 26, 10, rgb(255, 255, 255), 235);
-            cv.rect(64, 96, 128, 18, rgb(226, 236, 255), 255);
+            cv.round_rect(60, 88, 58, 24, 10, w, 235);
+            cv.round_rect(58, 102, 140, 88, 14, w, 245);
+            cv.rect(58, 102, 140, 16, rgb(214, 230, 252), 255);
+            cv.rect(76, 134, 60, 8, rgb(150, 190, 244), 235);
+            cv.rect(76, 152, 88, 8, rgb(150, 190, 244), 235);
         }
         AppId::Settings => {
             let mut i = 0;
             while i < 8 {
-                let ang = i as f32 * 0.785398;
-                let x = cx + (crate::gfx::cosf(ang) * 74.0) as i32;
-                let y = cy + (crate::gfx::sinf(ang) * 74.0) as i32;
-                cv.circle(x, y, 18, w, 240);
+                let ang = i as f32 * 0.785398 + 0.39;
+                let x = cx + (crate::gfx::cosf(ang) * 78.0) as i32;
+                let y = cy + (crate::gfx::sinf(ang) * 78.0) as i32;
+                cv.round_rect(x - 11, y - 11, 22, 22, 6, w, 240);
                 i += 1;
             }
-            cv.circle(cx, cy, 58, w, 240);
-            cv.circle(cx, cy, 30, rgb(84, 90, 106), 255);
+            cv.circle(cx, cy, 56, w, 240);
+            cv.circle(cx, cy, 34, rgb(84, 96, 122), 255);
+            cv.circle(cx, cy, 18, w, 245);
         }
         AppId::Store => {
-            cv.round_rect(76, 104, 104, 92, 14, w, 240);
-            cv.ring(cx, 104, 40, 9, w, 240);
-            cv.circle(cx, 158, 9, rgb(30, 110, 220), 255);
+            cv.round_rect(74, 106, 108, 88, 16, w, 245);
+            cv.ring(cx, 108, 42, 10, w, 240);
+            cv.rect(74, 106, 108, 18, rgb(214, 234, 252), 255);
+            cv.circle(cx, 150, 10, rgb(30, 104, 226), 255);
         }
         AppId::About => {
-            cv.ring(cx, cy, 64, 10, w, 240);
-            cv.circle(cx, 100, 12, w, 240);
-            cv.rect(cx - 9, 122, 18, 60, w, 240);
+            cv.circle(cx, cy, 70, w, 70);
+            cv.ring(cx, cy, 62, 12, w, 245);
+            cv.circle(cx, 92, 12, w, 245);
+            cv.rect(cx - 10, 116, 20, 58, w, 245);
         }
         AppId::Browser => {
-            cv.ring(cx, cy, 70, 8, w, 240);
-            cv.ring(cx, cy, 70, 2, w, 150);
-            cv.line(cx - 70, cy, cx + 70, cy, w, 200);
-            let mut i = 0;
-            while i < 2 {
-                let ex = if i == 0 { 44 } else { 30 };
-                cv.ring(cx, cy, ex, 3, w, 190);
-                i += 1;
-            }
+            cv.circle(cx, cy, 74, w, 60);
+            cv.ring(cx, cy, 70, 9, w, 245);
+            cv.line(cx - 70, cy, cx + 70, cy, w, 220);
+            cv.ring(cx, cy, 34, 5, w, 200);
+            cv.rect(cx - 10, cy - 68, 20, 136, w, 180);
         }
         AppId::Mail => {
-            cv.round_rect(66, 94, 124, 84, 10, w, 235);
-            cv.thick_line(74, 102, cx, cy + 10, 6, rgb(150, 180, 235), 255);
-            cv.thick_line(cx, cy + 10, 182, 102, 6, rgb(150, 180, 235), 255);
+            cv.round_rect(62, 96, 132, 84, 12, w, 245);
+            cv.rect(62, 96, 132, 14, rgb(214, 230, 252), 255);
+            cv.thick_line(72, 104, cx, cy + 4, 6, rgb(120, 158, 226), 255);
+            cv.thick_line(cx, cy + 4, 184, 104, 6, rgb(120, 158, 226), 255);
         }
         AppId::Photos => {
-            cv.tri_shape(64, 180, 110, 96, 156, 180, w, 235);
-            cv.tri_shape(110, 180, 162, 112, 200, 180, w, 200);
-            cv.circle(176, 92, 22, rgb(255, 240, 190), 255);
+            cv.round_rect(62, 92, 132, 92, 16, w, 235);
+            cv.tri_shape(74, 172, 122, 112, 164, 172, rgb(120, 190, 246), 255);
+            cv.tri_shape(128, 172, 166, 126, 196, 172, rgb(88, 156, 226), 235);
+            cv.circle(158, 106, 20, rgb(255, 236, 150), 255);
         }
         AppId::Music => {
-            cv.rect(150, 70, 12, 96, w, 235);
-            cv.tri_shape(150, 70, 200, 56, 200, 88, w, 235);
-            cv.circle(126, 166, 28, w, 235);
+            cv.rect(142, 66, 14, 104, w, 245);
+            cv.tri_shape(142, 66, 196, 54, 196, 90, w, 245);
+            cv.circle(126, 168, 30, w, 245);
+            cv.circle(180, 158, 24, w, 235);
         }
         AppId::Calendar => {
-            cv.round_rect(70, 84, 116, 108, 10, rgb(255, 255, 255), 250);
-            cv.rect(70, 84, 116, 22, rgb(232, 64, 66), 255);
-            let mut r = 0;
-            while r < 3 {
-                let mut c = 0;
-                while c < 3 {
-                    cv.circle(96 + c * 34, 128 + r * 26, 6, rgb(190, 196, 210), 255);
-                    c += 1;
-                }
-                r += 1;
-            }
+            cv.round_rect(66, 88, 124, 106, 14, w, 245);
+            cv.rect(66, 88, 124, 26, rgb(236, 84, 84), 255);
+            cv.circle(96, 84, 8, rgb(210, 60, 62), 255);
+            cv.circle(160, 84, 8, rgb(210, 60, 62), 255);
+            cv.rect(84, 126, 88, 8, rgb(150, 158, 176), 240);
+            cv.rect(84, 146, 62, 8, rgb(150, 158, 176), 240);
+            cv.rect(84, 166, 76, 8, rgb(150, 158, 176), 240);
         }
         AppId::Calculator => {
-            cv.round_rect(74, 76, 108, 112, 12, rgb(255, 255, 255), 240);
-            cv.rect(88, 90, 80, 24, rgb(60, 66, 82), 255);
+            cv.round_rect(72, 74, 112, 116, 16, w, 245);
+            cv.round_rect(88, 88, 80, 26, 6, rgb(48, 56, 76), 255);
             let mut r = 0;
             while r < 3 {
                 let mut c = 0;
                 while c < 3 {
-                    cv.round_rect(88 + c * 28, 126 + r * 20, 20, 14, 4, rgb(120, 128, 146), 255);
+                    cv.round_rect(88 + c * 28, 128 + r * 20, 20, 12, 5, rgb(116, 128, 152), 255);
                     c += 1;
                 }
                 r += 1;
             }
         }
         AppId::Notes => {
-            cv.round_rect(74, 78, 108, 108, 10, rgb(255, 255, 255), 240);
-            cv.rect(74, 78, 108, 12, rgb(240, 190, 60), 255);
+            cv.round_rect(72, 78, 112, 112, 12, w, 245);
+            cv.rect(72, 78, 112, 14, rgb(244, 188, 56), 255);
             let mut i = 0;
             while i < 4 {
-                cv.rect(92, 108 + i * 18, 70 - i * 8, 5, rgb(200, 204, 214), 255);
+                cv.rect(90, 108 + i * 20, 76 - i * 10, 6, rgb(198, 204, 216), 240);
                 i += 1;
             }
         }
         AppId::Maps => {
-            cv.line(70, 170, 110, 96, w, 230);
-            cv.line(110, 96, 150, 140, w, 230);
-            cv.line(150, 140, 190, 86, w, 230);
-            cv.circle(150, 96, 20, rgb(255, 255, 255), 255);
-            cv.circle(150, 96, 9, rgb(220, 60, 60), 255);
+            cv.line(66, 174, 108, 96, w, 235);
+            cv.line(108, 96, 150, 142, w, 235);
+            cv.line(150, 142, 194, 84, w, 235);
+            cv.circle(152, 94, 26, w, 90);
+            cv.ring(152, 94, 22, 8, w, 245);
+            cv.circle(152, 94, 9, rgb(232, 72, 72), 255);
         }
         AppId::Clock => {
-            cv.circle(cx, cy, 76, rgb(250, 250, 252), 250);
-            cv.line(cx, cy, cx, cy - 48, rgb(40, 44, 56), 255);
-            cv.thick_line(cx, cy, cx + 38, cy + 14, 5, rgb(40, 44, 56), 255);
-            cv.circle(cx, cy, 7, rgb(226, 72, 60), 255);
+            cv.circle(cx, cy, 78, rgb(244, 248, 252), 245);
+            cv.ring(cx, cy, 78, 8, rgb(232, 238, 248), 245);
+            cv.line(cx, cy, cx, cy - 46, rgb(44, 50, 66), 255);
+            cv.thick_line(cx, cy, cx + 40, cy + 14, 6, rgb(44, 50, 66), 255);
+            cv.circle(cx, cy, 8, rgb(232, 74, 62), 255);
         }
         AppId::Camera => {
-            cv.round_rect(64, 92, 128, 92, 16, rgb(40, 46, 58), 255);
-            cv.circle(cx, 138, 34, rgb(18, 22, 30), 255);
-            cv.circle(cx, 138, 24, rgb(110, 190, 255), 255);
-            cv.circle(cx - 6, 130, 8, rgb(235, 246, 255), 220);
-            cv.round_rect(92, 78, 26, 16, 5, rgb(40, 46, 58), 255);
+            cv.round_rect(60, 96, 136, 88, 18, rgb(34, 40, 54), 245);
+            cv.round_rect(96, 80, 44, 20, 8, rgb(34, 40, 54), 245);
+            cv.circle(cx, 140, 36, rgb(14, 18, 28), 255);
+            cv.ring(cx, 140, 28, 9, rgb(112, 194, 255), 255);
+            cv.circle(cx - 8, 130, 9, rgb(236, 248, 255), 200);
+            cv.circle(174, 108, 6, rgb(255, 214, 96), 255);
         }
         AppId::Videos => {
-            cv.circle(cx, cy, 72, rgb(255, 255, 255), 220);
-            cv.tri_shape(cx - 22, cy - 34, cx - 22, cy + 34, cx + 40, cy, rgb(214, 68, 56), 255);
+            cv.circle(cx, cy, 74, w, 225);
+            cv.ring(cx, cy, 74, 8, w, 130);
+            cv.tri_shape(cx - 20, cy - 36, cx - 20, cy + 36, cx + 44, cy, rgb(210, 62, 52), 255);
         }
         AppId::Contacts => {
-            cv.circle(cx, 112, 30, w, 240);
-            cv.circle(cx, 178, 56, w, 240);
-            cv.rect(cx - 56, 196, 112, 20, rgb(40, 108, 200), 255);
+            cv.circle(cx, 106, 32, w, 240);
+            cv.circle(cx, 184, 58, w, 240);
+            cv.rect(cx - 58, 190, 116, 22, rgb(64, 132, 224), 255);
         }
         AppId::Weather => {
-            cv.circle(108, 106, 38, rgb(255, 214, 96), 255);
-            cv.circle(150, 150, 34, w, 245);
-            cv.circle(186, 154, 26, w, 245);
-            cv.round_rect(118, 148, 92, 38, 18, w, 245);
+            cv.circle(104, 102, 40, rgb(255, 216, 96), 255);
+            cv.circle(148, 148, 36, w, 245);
+            cv.circle(186, 152, 27, w, 245);
+            cv.round_rect(114, 146, 100, 42, 21, w, 245);
+            cv.circle(96, 160, 24, w, 235);
+            cv.round_rect(80, 150, 90, 38, 19, w, 235);
         }
         AppId::Messages => {
-            cv.round_rect(68, 82, 120, 88, 26, w, 240);
-            cv.tri_shape(104, 164, 104, 198, 146, 168, w, 240);
-            cv.circle(104, 126, 8, rgb(40, 168, 78), 255);
-            cv.circle(128, 126, 8, rgb(40, 168, 78), 255);
-            cv.circle(152, 126, 8, rgb(40, 168, 78), 255);
+            cv.round_rect(64, 80, 128, 92, 30, w, 240);
+            cv.tri_shape(100, 166, 100, 200, 144, 168, w, 240);
+            cv.circle(102, 126, 9, rgb(32, 162, 74), 255);
+            cv.circle(128, 126, 9, rgb(32, 162, 74), 255);
+            cv.circle(154, 126, 9, rgb(32, 162, 74), 255);
         }
         AppId::Security => {
-            cv.round_rect(84, 66, 88, 100, 28, w, 255);
-            cv.round_rect(84, 110, 88, 56, 20, w, 255);
-            cv.tri_shape(84, 146, 172, 146, 128, 208, w, 255);
-            cv.thick_line(102, 126, 122, 148, 8, rgb(22, 92, 64), 255);
-            cv.thick_line(122, 148, 158, 100, 8, rgb(22, 92, 64), 255);
-            cv.circle(128, 96, 9, rgb(255, 255, 255), 70);
+            cv.round_rect(86, 62, 84, 96, 30, w, 250);
+            cv.round_rect(86, 108, 84, 58, 22, w, 250);
+            cv.tri_shape(86, 148, 170, 148, 128, 210, w, 250);
+            cv.thick_line(102, 124, 122, 148, 9, rgb(20, 104, 76), 255);
+            cv.thick_line(122, 148, 158, 98, 9, rgb(20, 104, 76), 255);
+            cv.round_rect(120, 100, 16, 26, 8, rgb(150, 170, 200), 235);
         }
         AppId::Office => {
-            cv.round_rect(70, 54, 112, 150, 12, rgb(255, 255, 255), 245);
-            cv.tri_shape(146, 54, 182, 90, 146, 90, rgb(206, 222, 246), 255);
-            cv.round_rect(88, 104, 76, 10, 5, rgb(46, 108, 214), 240);
-            cv.round_rect(88, 128, 70, 8, 4, rgb(120, 140, 168), 230);
-            cv.round_rect(88, 148, 82, 8, 4, rgb(120, 140, 168), 230);
-            cv.round_rect(88, 168, 58, 8, 4, rgb(120, 140, 168), 230);
+            cv.round_rect(68, 52, 116, 152, 14, w, 245);
+            cv.tri_shape(142, 52, 184, 94, 142, 94, rgb(204, 220, 246), 255);
+            cv.round_rect(86, 108, 80, 12, 6, rgb(40, 104, 218), 240);
+            cv.round_rect(86, 134, 72, 9, 4, rgb(124, 142, 172), 235);
+            cv.round_rect(86, 154, 84, 9, 4, rgb(124, 142, 172), 235);
+            cv.round_rect(86, 174, 60, 9, 4, rgb(124, 142, 172), 235);
         }
         AppId::AI => {
-            cv.circle(128, 128, 66, rgb(255, 255, 255), 80);
-            cv.circle(128, 128, 58, w, 255);
-            cv.tri_shape(128, 82, 142, 116, 176, 128, rgb(255, 255, 255), 235);
-            cv.tri_shape(128, 174, 142, 140, 176, 128, rgb(255, 255, 255), 235);
-            cv.tri_shape(128, 82, 114, 116, 80, 128, rgb(255, 255, 255), 235);
-            cv.tri_shape(128, 174, 114, 140, 80, 128, rgb(255, 255, 255), 235);
-            cv.circle(128, 128, 16, rgb(255, 255, 255), 255);
+            cv.circle(cx, cy, 70, w, 85);
+            cv.tri_shape(cx, 76, cx + 15, cy - 14, cx + 50, cy, w, 240);
+            cv.tri_shape(cx, 180, cx + 15, cy + 14, cx + 50, cy, w, 240);
+            cv.tri_shape(cx, 76, cx - 15, cy - 14, cx - 50, cy, w, 240);
+            cv.tri_shape(cx, 180, cx - 15, cy + 14, cx - 50, cy, w, 240);
+            cv.circle(cx, cy, 18, w, 255);
         }
     }
 }
@@ -541,10 +550,11 @@ unsafe fn build(app: AppId) {
     let cv = Canvas { p: hic.as_mut_ptr(), w: ICON_SRC, h: ICON_SRC };
     cv.clear();
     let (top, bot) = app.colors();
-    cv.round_rect(20, 20, 216, 216, 60, top, 255);
-    cv.vgrad(26, 26, 204, 204, top, bot);
-    cv.round_rect(20, 20, 216, 216, 60, top, 0);
-    cv.round_rect(20, 20, 216, 216, 60, 0, 0);
+    cv.round_rect(20, 20, 216, 216, 64, bot, 255);
+    cv.round_rect(24, 20, 208, 212, 62, top, 255);
+    cv.vgrad(28, 24, 200, 204, top, bot);
+    cv.round_rect(38, 30, 180, 70, 46, rgb(255, 255, 255), 38);
+    cv.round_rect(20, 176, 216, 60, 64, bot, 46);
     draw_symbol(&cv, app);
     let cache = &mut *core::ptr::addr_of_mut!(ICON64);
     let out = &mut cache[app as usize];
